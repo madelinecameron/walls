@@ -139,3 +139,15 @@ async def test_auth_off_means_no_check(url):
     async with httpx.AsyncClient() as http:
         response = await http.post(f"{url}/mcp", json=PING, headers=ACCEPT)
     assert response.status_code != 401
+
+
+async def test_metrics_need_no_token_and_count_reports(guarded_url):
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    await report(guarded_url, "claude-code", headers=headers)
+    async with httpx.AsyncClient() as http:
+        response = await http.get(f"{guarded_url}/metrics")
+    assert response.status_code == 200
+    body = response.text
+    assert 'walls_reported_total{blocker_type="credential",client="claude"} 1' in body
+    assert 'walls_open{blocker_type="credential"} 1' in body
+    assert "walls_last_seen_timestamp_seconds " in body
