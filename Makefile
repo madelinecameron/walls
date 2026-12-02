@@ -1,13 +1,11 @@
 # `make verify` answers "is this change shippable": exit 0 means yes. It never
 # prompts, and writes .verify/summary.md (one row per step) with each step's log
-# beside it, on a failing run too. `make verify-full` is what CI runs.
+# beside it, on a failing run too.
 #
-# The database comes from DATABASE_URL and the smoke server listens on PORT.
+# Tests and the smoke server use WALLS_TEST_DATABASE_URL, which the tests wipe,
+# so point it at a disposable Postgres. The smoke server listens on PORT.
 
-DATABASE_URL ?=
 PORT ?= 8797
-WALLS_TEST_DATABASE_URL ?= $(DATABASE_URL)
-export WALLS_TEST_DATABASE_URL
 
 VERIFY_DIR ?= .verify
 VERIFY_SUMMARY := $(VERIFY_DIR)/summary.md
@@ -33,9 +31,9 @@ define verify_reset
 	@printf '| step | result | time |\n| --- | --- | --- |\n' >$(VERIFY_SUMMARY)
 endef
 
-# Start the server against DATABASE_URL, wait for /healthz to answer, then stop it.
+# Start the server against WALLS_TEST_DATABASE_URL, wait for /healthz to answer, then stop it.
 # Nothing calls the LLM during startup, so llm_url only has to be set.
-SMOKE = WALLS_DATABASE_URL='$(DATABASE_URL)' WALLS_PORT=$(PORT) WALLS_LLM_URL=http://127.0.0.1:9 \
+SMOKE = WALLS_DATABASE_URL="$$WALLS_TEST_DATABASE_URL" WALLS_PORT=$(PORT) WALLS_LLM_URL=http://127.0.0.1:9 \
 	uv run --frozen walls serve & pid=$$!; \
 	for i in $$(seq 30); do \
 		curl -fsS http://127.0.0.1:$(PORT)/healthz && ok=1 && break; sleep 1; \
