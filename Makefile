@@ -15,7 +15,10 @@ VERIFY_SUMMARY := $(VERIFY_DIR)/summary.md
 .PHONY: verify verify-full _verify _verify-full
 
 # Run the rest of the line with WALLS_TEST_DATABASE_URL set, starting a pgvector
-# container for it when it is unset.
+# container for it when it is unset. `make -n` skips the container.
+ifneq (,$(findstring n,$(firstword -$(MAKEFLAGS))))
+WITH_TEST_DB =
+else
 WITH_TEST_DB = if [ -z "$$WALLS_TEST_DATABASE_URL" ]; then \
 		name=walls-verify-$$$$; \
 		docker run -d --rm --name $$name -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
@@ -26,6 +29,7 @@ WITH_TEST_DB = if [ -z "$$WALLS_TEST_DATABASE_URL" ]; then \
 		done; \
 		export WALLS_TEST_DATABASE_URL="postgresql://postgres:test@$$(docker port $$name 5432/tcp | head -n1)/postgres"; \
 	fi;
+endif
 
 # $(call verify_step,name,command): run command with its output in
 # .verify/<name>.log, add a summary row, and stop on failure.
@@ -66,19 +70,19 @@ endef
 
 ## verify: format, lint, tests, build, then start the server and smoke it once
 verify:
+	$(verify_reset)
 	@$(WITH_TEST_DB) $(MAKE) --no-print-directory _verify
 
 _verify:
-	$(verify_reset)
 	$(verify_fast)
 	@echo "verify passed; summary in $(VERIFY_SUMMARY)"
 
 ## verify-full: verify plus the Docker image CI publishes
 verify-full:
+	$(verify_reset)
 	@$(WITH_TEST_DB) $(MAKE) --no-print-directory _verify-full
 
 _verify-full:
-	$(verify_reset)
 	$(verify_fast)
 	$(call verify_step,image,docker build -f deploy/Dockerfile .)
 	@echo "verify-full passed; summary in $(VERIFY_SUMMARY)"
