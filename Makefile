@@ -24,8 +24,10 @@ WITH_TEST_DB = if [ -z "$$WALLS_TEST_DATABASE_URL" ]; then \
 		docker run -d --rm --name $$name -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
 			pgvector/pgvector:0.8.1-pg17 >/dev/null || exit 1; \
 		trap "docker rm -f $$name >/dev/null" EXIT; \
-		for i in $$(seq 60); do \
-			docker exec $$name pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 1; \
+		deadline=$$(( $$(date +%s) + 300 )); \
+		until docker exec $$name pg_isready -q -U postgres -h 127.0.0.1; do \
+			[ $$(date +%s) -lt $$deadline ] || { echo "verify: test Postgres not ready after 300s"; exit 1; }; \
+			sleep 1; \
 		done; \
 		export WALLS_TEST_DATABASE_URL="postgresql://postgres:test@$$(docker port $$name 5432/tcp | head -n1)/postgres"; \
 	fi;
