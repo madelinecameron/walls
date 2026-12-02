@@ -12,10 +12,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import digest, store, tokens
+from . import digest, metrics, store, tokens
 from .ai import AI
 from .config import Settings
 from .db import Database, migrate
@@ -29,6 +29,11 @@ BlockerType = Literal[
     "permission", "credential", "no_tool", "physical_or_ui", "human_judgment", "network"
 ]
 WallId = Annotated[int, Field(ge=1)]
+
+# Paths served without a bearer token. Put /metrics behind the proxy's own block
+# when the server is reachable from outside the host.
+OPEN_PATHS = {"/healthz", "/metrics"}
+METRICS_INTERVAL_SECONDS = 60
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
@@ -171,18 +176,29 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
             return JSONResponse({"status": "database unreachable"}, status_code=503)
         return JSONResponse({"status": "ok"})
 
+    @mcp.custom_route("/metrics", methods=["GET"])
+    async def metrics_route(_: Request) -> Response:
+        try:
+            async with db.connect() as conn:
+                data = await metrics.collect(conn)
+        except Exception:
+            logger.exception("metrics read failed")
+            return PlainTextResponse("database unreachable\n", status_code=503)
+        body = metrics.render(data, settings.now(), METRICS_INTERVAL_SECONDS)
+        return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
+
     return mcp
 
 
 class BearerAuth:
-    """Requires `Authorization: Bearer <token>` on every HTTP request except the health check."""
+    """Requires `Authorization: Bearer <token>` on every HTTP request except OPEN_PATHS."""
 
     def __init__(self, app: ASGIApp, check: tokens.Check) -> None:
         self.app = app
         self.check = check
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["path"] != "/healthz":
+        if scope["type"] == "http" and scope["path"] not in OPEN_PATHS:
             header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
             scheme, _, token = header.partition(" ")
             if scheme.lower() != "bearer" or not token or not await self.check(token):

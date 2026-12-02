@@ -175,9 +175,24 @@ You need Postgres with [pgvector](https://github.com/pgvector/pgvector). For an 
 | `[digest] remedy_min_occurrences` | `WALLS_REMEDY_MIN_OCCURRENCES` | `3` |
 | `[digest] remedy_limit` | `WALLS_REMEDY_LIMIT` | `10` |
 
+## Metrics
+
+`GET /metrics` serves Prometheus text, read from the database on each scrape:
+
+| Series | Type | What |
+| --- | --- | --- |
+| `walls_reported_total{blocker_type,client}` | counter | Reports agents sent. `client` is `claude`, `codex`, `other` or `unknown` |
+| `walls_open{blocker_type}` | gauge | Walls not yet resolved |
+| `walls_resolved{blocker_type}` | gauge | Walls resolved and not reopened since |
+| `walls_last_seen_timestamp_seconds` | gauge | When the database was last read |
+| `walls_expected_interval_seconds` | gauge | How often a scrape should read it (60) |
+
+It needs no token and carries only counts. If a proxy exposes the server beyond the host, block
+`/metrics` there and scrape the local port.
+
 ## Security
 
-- Every request except `GET /healthz` needs `Authorization: Bearer <token>`. The token is
+- Every request except `GET /healthz` and `GET /metrics` needs `Authorization: Bearer <token>`. The token is
   `auth_token` if you set one. Otherwise the server makes one on first start and prints it once.
   The database holds only its SHA-256 hash, so nothing on the server can show it again;
   `walls rotate-token` replaces it. Anyone who can run commands on the server can still rotate
