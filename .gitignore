@@ -9,3 +9,4 @@ dist/
 app.env
 walls.toml
 deploy/.env
+.verify/
