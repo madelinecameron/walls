@@ -3,9 +3,10 @@ import asyncio
 import json
 import logging
 import secrets
+from datetime import datetime
 from pathlib import Path
 
-from . import digest, install, tokens
+from . import digest, install, recurrence, tokens
 from .config import DEFAULT_CONFIG, ConfigError, Settings
 from .db import Database, migrate
 from .server import announce, serve
@@ -58,6 +59,30 @@ remedy_limit = 10
 async def _preview(settings: Settings) -> None:
     db = Database(settings.database_url)
     body = digest.compose(await digest.collect(db, settings, settings.now()))
+    print(json.dumps(body, indent=2))
+
+
+def _aware_time(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError("give a timezone, e.g. 2026-12-01T00:00:00Z")
+    return value
+
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive whole number")
+    return value
+
+
+def _recurrence(args: argparse.Namespace, settings: Settings) -> None:
+    try:
+        body = asyncio.run(
+            recurrence.report(Database(settings.database_url), args.as_of, args.days)
+        )
+    except recurrence.RecurrenceError as err:
+        raise ConfigError(f"walls recurrence: {err}") from err
     print(json.dumps(body, indent=2))
 
 
@@ -116,6 +141,21 @@ def parser() -> argparse.ArgumentParser:
         help="replace the generated auth token and print the new one; the old one stops working",
     )
 
+    recur = commands.add_parser(
+        "recurrence",
+        help="compare reports before and after each wall's latest resolution (read-only JSON)",
+        description="Wall state is read now, not as a historical snapshot at --as-of.",
+    )
+    recur.add_argument(
+        "--as-of",
+        type=_aware_time,
+        required=True,
+        help="cutoff, ISO 8601 with a timezone, not after the database time",
+    )
+    recur.add_argument(
+        "--days", type=_positive, default=7, help="length of each window in whole UTC days"
+    )
+
     init = commands.add_parser("init", help="write a starter config file with a new auth token")
     init.add_argument("path", nargs="?", type=Path, default=DEFAULT_CONFIG)
     init.add_argument("--force", action="store_true", help="overwrite an existing file")
@@ -155,5 +195,7 @@ def main() -> None:
         settings.require("database_url")
         if args.command == "migrate":
             print(asyncio.run(migrate(Database(settings.database_url))))
+        elif args.command == "recurrence":
+            _recurrence(args, settings)
         else:
             asyncio.run(_preview(settings))
