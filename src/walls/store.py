@@ -561,21 +561,27 @@ async def top_mistakes(
     cur = await conn.execute(
         """
         SELECT m.id, m.source,
-               (array_agg(o.cause ORDER BY o.created_at DESC, o.id DESC))[1] AS cause,
+               (array_agg(o.cause ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS cause,
                count(*) FILTER (WHERE o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS recent,
                count(*) FILTER (WHERE o.found_by = 'owner' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_owner,
                count(*) FILTER (WHERE o.found_by = 'failed' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_failed,
                count(*) FILTER (WHERE o.found_by = 'agent' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_agent,
-               (array_agg(o.kind ORDER BY o.created_at DESC, o.id DESC))[1] AS kind,
-               (array_agg(o.what_happened ORDER BY o.created_at DESC, o.id DESC))[1]
-                   AS what_happened,
+               (array_agg(o.kind ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS kind,
+               (array_agg(o.what_happened ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS what_happened,
                (array_agg(o.correct ORDER BY o.created_at DESC, o.id DESC)
-                   FILTER (WHERE o.correct IS NOT NULL))[1] AS correct,
+                   FILTER (WHERE o.correct IS NOT NULL
+                       AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)))[1] AS correct,
                (array_agg(o.evidence ORDER BY o.created_at DESC, o.id DESC)
-                   FILTER (WHERE o.evidence IS NOT NULL))[1] AS evidence,
+                   FILTER (WHERE o.evidence IS NOT NULL
+                       AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)))[1] AS evidence,
                (array_agg(o.suggested_fix ORDER BY o.created_at DESC, o.id DESC)
-                   FILTER (WHERE o.suggested_fix IS NOT NULL))[1] AS suggested_fix,
-               max(o.created_at) AS last_seen
+                   FILTER (WHERE o.suggested_fix IS NOT NULL
+                       AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)))[1] AS suggested_fix,
+               max(o.created_at) FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s)
+                   AS last_seen
           FROM mistakes m
           JOIN mistake_occurrences o ON o.mistake_id = m.id
          WHERE (%(source)s::text IS NULL OR m.source = %(source)s)

@@ -116,7 +116,7 @@ def compose(data: dict[str, Any]) -> dict[str, Any]:
         f"{counts['occurrences']} report{'' if counts['occurrences'] == 1 else 's'} this week"
     )
     heads_up = []
-    if counts["occurrences"] == 0:
+    if counts["occurrences"] == 0 and not data["mistakes"]:
         heads_up.append("No reports this week. Either no walls, or agents stopped calling it.")
     if counts["reopened"]:
         heads_up.append(f"{counts['reopened']} resolved walls came back; the fix did not hold.")

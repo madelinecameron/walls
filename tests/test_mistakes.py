@@ -172,3 +172,22 @@ async def test_digest_sends_when_only_mistakes_exist(db, ai, settings):
     async with httpx.AsyncClient(transport=httpx.MockTransport(hook)) as http:
         assert await digest.run_if_due(db, ai, settings, http, NOW)
     assert len(sent) == 1
+
+
+async def test_cause_filter_shows_the_matching_report(db, ai, settings):
+    from datetime import timedelta
+
+    await report_mistake(db, ai, settings, mistake(cause="wrong_docs"), NOW - timedelta(hours=1))
+    await report_mistake(db, ai, settings, mistake(cause="agent_error"), NOW)
+    [row] = await top(db, cause="wrong_docs")
+    assert row["cause"] == "wrong_docs"
+    assert row["recent"] == 1
+
+
+async def test_cause_filter_details_and_mistake_only_digest(db, ai, settings):
+    await report_mistake(db, ai, settings, mistake(cause="wrong_docs", evidence="old"), NOW)
+    await report_mistake(db, ai, settings, mistake(cause="agent_error", evidence="new"), NOW)
+    [row] = await top(db, cause="wrong_docs")
+    assert row["evidence"] == "old"
+    body = digest.compose(await digest.collect(db, settings, NOW))
+    assert not any("No reports" in line for line in body.get("heads_up", []))
