@@ -188,6 +188,7 @@ async def test_cause_filter_details_and_mistake_only_digest(db, ai, settings):
     await report_mistake(db, ai, settings, mistake(cause="wrong_docs", evidence="old"), NOW)
     await report_mistake(db, ai, settings, mistake(cause="agent_error", evidence="new"), NOW)
     [row] = await top(db, cause="wrong_docs")
-    assert row["evidence"] == "old"
+    assert row["cause"] == "wrong_docs"
+    assert row["evidence"] == "new"
     body = digest.compose(await digest.collect(db, settings, NOW))
     assert not any("No reports" in line for line in body.get("heads_up", []))

@@ -572,14 +572,11 @@ async def top_mistakes(
                (array_agg(o.what_happened ORDER BY o.created_at DESC, o.id DESC)
                    FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS what_happened,
                (array_agg(o.correct ORDER BY o.created_at DESC, o.id DESC)
-                   FILTER (WHERE o.correct IS NOT NULL
-                       AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)))[1] AS correct,
+                   FILTER (WHERE o.correct IS NOT NULL))[1] AS correct,
                (array_agg(o.evidence ORDER BY o.created_at DESC, o.id DESC)
-                   FILTER (WHERE o.evidence IS NOT NULL
-                       AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)))[1] AS evidence,
+                   FILTER (WHERE o.evidence IS NOT NULL))[1] AS evidence,
                (array_agg(o.suggested_fix ORDER BY o.created_at DESC, o.id DESC)
-                   FILTER (WHERE o.suggested_fix IS NOT NULL
-                       AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)))[1] AS suggested_fix,
+                   FILTER (WHERE o.suggested_fix IS NOT NULL))[1] AS suggested_fix,
                max(o.created_at) FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s)
                    AS last_seen
           FROM mistakes m
