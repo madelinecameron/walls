@@ -19,7 +19,7 @@ from . import digest, metrics, store, tokens
 from .ai import AI
 from .config import Settings
 from .db import Database, migrate
-from .store import Report, WallError
+from .store import MistakeReport, Report, WallError
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,26 @@ TICK_SECONDS = 300
 BlockerType = Literal[
     "permission", "credential", "no_tool", "physical_or_ui", "human_judgment", "network"
 ]
+MistakeKind = Literal[
+    "bad_command",
+    "wrong_fact",
+    "wrong_action",
+    "misunderstood",
+    "needless_question",
+    "repeated_work",
+]
+MistakeCause = Literal[
+    "outdated_tool",
+    "bad_tool_output",
+    "missing_docs",
+    "wrong_docs",
+    "infra",
+    "no_way_to_check",
+    "missing_context",
+    "agent_error",
+    "unknown",
+]
+FoundBy = Literal["owner", "failed", "agent"]
 WallId = Annotated[int, Field(ge=1)]
 
 # Paths served without a bearer token. Put /metrics behind the proxy's own block
@@ -51,6 +71,17 @@ about the task, or actions you could have done yourself.
 
 Write action_needed as the general action, so the same wall matches next time: "Rotate the Vault
 token", not "Please run vault token create on the server for me". Never include secret values.
+
+Call mistake_report when a command you gave the human fails because it was wrong, when the
+human corrects something you said or did, or when you find that you told them something wrong.
+Report it right away, then correct yourself in chat as usual. Never wait on it and never retry it.
+Also call it when the human says you asked something they already answered, or repeated work that
+was already done. Use needless_question or repeated_work. A question only the human can answer is
+not a mistake. A change of mind or a new preference is not a mistake: do not report it.
+Name the tool, doc or service that misled you as the source. Set cause to agent_error when the
+right information was in this session (source none), and to missing_context when it was recorded
+somewhere else and you were not shown it (source: the place that had the answer). Do not blame a
+tool without evidence. Never include secret values.
 
 Use wall_merge, wall_keep_separate and wall_resolve only when the human asks you to, or when you
 have just built the fix they asked for.
@@ -133,6 +164,67 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
             return await store.top_walls(
                 conn, settings.now(), days, limit, status, blocker_type, system
             )
+
+    @mcp.tool(annotations=WRITE)
+    async def mistake_report(
+        kind: MistakeKind,
+        what_happened: Annotated[str, Field(min_length=3, max_length=1000)],
+        cause: MistakeCause,
+        source: Annotated[str, Field(min_length=1, max_length=100)],
+        found_by: FoundBy,
+        correct: Annotated[str | None, Field(max_length=1000)] = None,
+        evidence: Annotated[str | None, Field(max_length=1000)] = None,
+        suggested_fix: Annotated[str | None, Field(max_length=1000)] = None,
+        repo: Annotated[str | None, Field(max_length=200)] = None,
+        machine: Annotated[str | None, Field(max_length=100)] = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Log that you gave the human wrong information or they corrected you. Call this, then
+        correct yourself in chat as usual. Never include secret values.
+
+        kind: bad_command, wrong_fact, wrong_action, misunderstood, needless_question (asked
+        something already answered or that you could look up) or repeated_work (redid work that
+        was already done).
+        what_happened: what you said or did, and what was wrong.
+        correct: the right command, fact or action, once known.
+        cause: outdated_tool, bad_tool_output, missing_docs, wrong_docs, infra, no_way_to_check,
+        missing_context (the answer was elsewhere and nothing showed it to you), agent_error (the
+        right information was in this session) or unknown.
+        source: the tool, MCP server, doc, skill or service that misled you, e.g. "approve-rm".
+        For missing_context, the place that had the answer, e.g. "records". "none" for
+        agent_error.
+        evidence: the error text or misleading line, quoted.
+        found_by: owner (corrected in chat), failed (the human ran it and it failed) or agent.
+        suggested_fix: the change that would have prevented it.
+        repo: the repository you are working in. machine: this host's name.
+        """
+        client, _ = _caller(ctx)
+        report = MistakeReport(
+            kind=kind,
+            what_happened=what_happened,
+            cause=cause,
+            source=source,
+            found_by=found_by,
+            correct=correct,
+            evidence=evidence,
+            suggested_fix=suggested_fix,
+            repo=repo,
+            client=client,
+            machine=machine,
+        )
+        return await store.report_mistake(db, ai, settings, report, settings.now())
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def mistakes_top(
+        limit: Annotated[int, Field(ge=1, le=50)] = 10,
+        days: Annotated[int, Field(ge=1, le=365)] = 30,
+        cause: MistakeCause | None = None,
+        source: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Agent mistakes ranked by how often they happened in the last `days`, with cause,
+        source, the latest correction, evidence, suggested fix and the count by found_by."""
+        async with db.connect() as conn:
+            return await store.top_mistakes(conn, settings.now(), days, limit, cause, source)
 
     @mcp.tool(annotations=WRITE)
     async def wall_resolve(

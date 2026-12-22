@@ -64,6 +64,14 @@ def _line(wall: dict[str, Any]) -> str:
     return _cut(text)
 
 
+def _mistake_line(mistake: dict[str, Any]) -> str:
+    text = f"#{mistake['id']} {mistake['recent']}x [{mistake['cause']}] {mistake['source']}: "
+    text += mistake["what_happened"]
+    if mistake["suggested_fix"]:
+        text += f" -> {mistake['suggested_fix']}"
+    return _cut(text)
+
+
 async def collect(db: Database, settings: Settings, now: datetime) -> dict[str, Any]:
     week_ago = now - timedelta(days=7)
     async with db.connect() as conn:
@@ -91,7 +99,14 @@ async def collect(db: Database, settings: Settings, now: datetime) -> dict[str, 
         )
         counts = await cur.fetchone()
         reviews = await store.pending_reviews(conn)
-    return {"top": top, "counts": counts, "reviews": len(reviews), "since": week_ago}
+        mistakes = await store.top_mistakes(conn, now, 7, 5)
+    return {
+        "top": top,
+        "counts": counts,
+        "reviews": len(reviews),
+        "since": week_ago,
+        "mistakes": mistakes,
+    }
 
 
 def compose(data: dict[str, Any]) -> dict[str, Any]:
@@ -101,7 +116,7 @@ def compose(data: dict[str, Any]) -> dict[str, Any]:
         f"{counts['occurrences']} report{'' if counts['occurrences'] == 1 else 's'} this week"
     )
     heads_up = []
-    if counts["occurrences"] == 0:
+    if counts["occurrences"] == 0 and not data["mistakes"]:
         heads_up.append("No reports this week. Either no walls, or agents stopped calling it.")
     if counts["reopened"]:
         heads_up.append(f"{counts['reopened']} resolved walls came back; the fix did not hold.")
@@ -117,6 +132,8 @@ def compose(data: dict[str, Any]) -> dict[str, Any]:
         "period": f"since {data['since']:%Y-%m-%d}",
         "needs_you": [_line(wall) for wall in data["top"]],
     }
+    if data["mistakes"]:
+        body["mistakes"] = [_mistake_line(m) for m in data["mistakes"]]
     if handled:
         body["handled"] = handled
     if heads_up:
@@ -165,7 +182,9 @@ async def run_if_due(
         cur = await conn.execute("SELECT 1 FROM digests WHERE week = %s", (week,))
         if await cur.fetchone():
             return None
-        cur = await conn.execute("SELECT 1 FROM occurrences LIMIT 1")
+        cur = await conn.execute(
+            "SELECT 1 FROM occurrences UNION ALL SELECT 1 FROM mistake_occurrences LIMIT 1"
+        )
         if await cur.fetchone() is None:
             return None
     await refresh_remedies(db, ai, settings, now)

@@ -218,6 +218,10 @@ async def report_wall(
 async def sweep(db: Database, ai: AI, settings: Settings, now: datetime) -> int:
     """Place reports stored while embeddings were down. Stops at the first failure: the provider
     is still down, and the rest can wait for the next run."""
+    return await _sweep_walls(db, ai, settings, now) + await _sweep_mistakes(db, ai, settings, now)
+
+
+async def _sweep_walls(db: Database, ai: AI, settings: Settings, now: datetime) -> int:
     async with db.connect() as conn:
         cur = await conn.execute(
             "SELECT * FROM occurrences WHERE wall_id IS NULL ORDER BY id LIMIT %s", (SWEEP_BATCH,)
@@ -386,3 +390,215 @@ async def save_remedy(conn: Connection, wall_id: int, remedy: dict, seen: int) -
         "UPDATE walls SET remedy = %s, remedy_count = %s WHERE id = %s",
         (Jsonb(remedy), seen, wall_id),
     )
+
+
+@dataclass(frozen=True)
+class MistakeReport:
+    kind: str
+    what_happened: str
+    cause: str
+    source: str
+    found_by: str
+    correct: str | None = None
+    evidence: str | None = None
+    suggested_fix: str | None = None
+    repo: str | None = None
+    client: str | None = None
+    machine: str | None = None
+
+
+def _clean_mistake(report: MistakeReport) -> MistakeReport:
+    def text(value: str | None) -> str | None:
+        return scrub(value.strip()) if value else None
+
+    return replace(
+        report,
+        what_happened=scrub(report.what_happened.strip()),
+        source=scrub(report.source.strip()).lower(),
+        repo=scrub(report.repo.strip()) if report.repo else None,
+        machine=scrub(report.machine.strip()) if report.machine else None,
+        correct=text(report.correct),
+        evidence=text(report.evidence),
+        suggested_fix=text(report.suggested_fix),
+    )
+
+
+def mistake_embedding_text(report: MistakeReport) -> str:
+    return f"{report.source}: {report.what_happened}"
+
+
+async def _place_mistake(
+    conn: Connection,
+    report: MistakeReport,
+    embedding: list[float],
+    settings: Settings,
+    now: datetime,
+) -> tuple[int, bool, float | None]:
+    """Attach to the nearest mistake from the same source at or above match_threshold, or make a
+    new one. Returns the mistake id, whether it is new, and the match score."""
+    await conn.execute(LOCK)
+    vector = Vector(embedding)
+    cur = await conn.execute(
+        """
+        SELECT id, 1 - (embedding <=> %s) AS score
+          FROM mistakes
+         WHERE source = %s
+         ORDER BY embedding <=> %s
+         LIMIT 1
+        """,
+        (vector, report.source, vector),
+    )
+    match = await cur.fetchone()
+    if match and match["score"] >= settings.match_threshold:
+        return match["id"], False, match["score"]
+    cur = await conn.execute(
+        "INSERT INTO mistakes (source, cause, embedding, created_at) VALUES (%s, %s, %s, %s)"
+        " RETURNING id",
+        (report.source, report.cause, vector, now),
+    )
+    return (await cur.fetchone())["id"], True, None
+
+
+async def _insert_mistake_occurrence(
+    conn: Connection,
+    report: MistakeReport,
+    mistake_id: int | None,
+    score: float | None,
+    now: datetime,
+) -> int:
+    cur = await conn.execute(
+        """
+        INSERT INTO mistake_occurrences (mistake_id, kind, what_happened, correct, cause, source,
+                                         evidence, found_by, suggested_fix, repo, client, machine,
+                                         match_score, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+        """,
+        (
+            mistake_id,
+            report.kind,
+            report.what_happened,
+            report.correct,
+            report.cause,
+            report.source,
+            report.evidence,
+            report.found_by,
+            report.suggested_fix,
+            report.repo,
+            report.client,
+            report.machine,
+            score,
+            now,
+        ),
+    )
+    return (await cur.fetchone())["id"]
+
+
+async def report_mistake(
+    db: Database, ai: AI, settings: Settings, report: MistakeReport, now: datetime
+) -> dict[str, Any]:
+    """Record a mistake. Every report counts: there is no repeat window. A failed embedding
+    stores it unplaced for the sweep."""
+    report = _clean_mistake(report)
+    try:
+        embedding = await ai.embed(mistake_embedding_text(report))
+    except AIError as err:
+        logger.warning("embedding failed, queueing the mistake: %s", err)
+        async with db.connect() as conn:
+            await _insert_mistake_occurrence(conn, report, None, None, now)
+        return {"status": "queued", "note": "Logged; it will be matched shortly."}
+
+    async with db.connect() as conn:
+        mistake_id, is_new, score = await _place_mistake(conn, report, embedding, settings, now)
+        await _insert_mistake_occurrence(conn, report, mistake_id, score, now)
+        cur = await conn.execute(
+            "SELECT count(*) AS n FROM mistake_occurrences WHERE mistake_id = %s", (mistake_id,)
+        )
+        return {
+            "status": "logged",
+            "mistake_id": mistake_id,
+            "new_mistake": is_new,
+            "times_seen": (await cur.fetchone())["n"],
+        }
+
+
+async def _sweep_mistakes(db: Database, ai: AI, settings: Settings, now: datetime) -> int:
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "SELECT * FROM mistake_occurrences WHERE mistake_id IS NULL ORDER BY id LIMIT %s",
+            (SWEEP_BATCH,),
+        )
+        rows = await cur.fetchall()
+    placed = 0
+    for row in rows:
+        report = MistakeReport(
+            row["kind"], row["what_happened"], row["cause"], row["source"], row["found_by"]
+        )
+        try:
+            embedding = await ai.embed(mistake_embedding_text(report))
+        except AIError as err:
+            logger.warning("mistake sweep stopped: %s", err)
+            break
+        async with db.connect() as conn:
+            mistake_id, _, score = await _place_mistake(conn, report, embedding, settings, now)
+            await conn.execute(
+                "UPDATE mistake_occurrences SET mistake_id = %s, match_score = %s WHERE id = %s",
+                (mistake_id, score, row["id"]),
+            )
+        placed += 1
+    return placed
+
+
+async def top_mistakes(
+    conn: Connection,
+    now: datetime,
+    window_days: int = 30,
+    limit: int = 10,
+    cause: str | None = None,
+    source: str | None = None,
+) -> list[dict[str, Any]]:
+    """Mistakes ranked by occurrences in the window, with the latest correction, evidence and
+    suggested fix, and the count by who found it."""
+    cur = await conn.execute(
+        """
+        SELECT m.id, m.source,
+               (array_agg(o.cause ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS cause,
+               count(*) FILTER (WHERE o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS recent,
+               count(*) FILTER (WHERE o.found_by = 'owner' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_owner,
+               count(*) FILTER (WHERE o.found_by = 'failed' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_failed,
+               count(*) FILTER (WHERE o.found_by = 'agent' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_agent,
+               (array_agg(o.kind ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS kind,
+               (array_agg(o.what_happened ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s))[1] AS what_happened,
+               (array_agg(o.correct ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE o.correct IS NOT NULL))[1] AS correct,
+               (array_agg(o.evidence ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE o.evidence IS NOT NULL))[1] AS evidence,
+               (array_agg(o.suggested_fix ORDER BY o.created_at DESC, o.id DESC)
+                   FILTER (WHERE o.suggested_fix IS NOT NULL))[1] AS suggested_fix,
+               max(o.created_at) FILTER (WHERE %(cause)s::text IS NULL OR o.cause = %(cause)s)
+                   AS last_seen
+          FROM mistakes m
+          JOIN mistake_occurrences o ON o.mistake_id = m.id
+         WHERE (%(source)s::text IS NULL OR m.source = %(source)s)
+         GROUP BY m.id
+        HAVING count(*) FILTER (WHERE o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) > 0
+         ORDER BY recent DESC, last_seen DESC, m.id
+         LIMIT %(limit)s
+        """,
+        {
+            "since": now - timedelta(days=window_days),
+            "cause": cause,
+            "source": source.strip().lower() if source else None,
+            "limit": limit,
+        },
+    )
+    out = []
+    for row in await cur.fetchall():
+        row["found_by"] = {
+            name: row.pop(f"found_by_{name}") for name in ("owner", "failed", "agent")
+        }
+        row["last_seen"] = row["last_seen"].isoformat()
+        out.append(row)
+    return out

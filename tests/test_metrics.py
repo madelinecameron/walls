@@ -38,6 +38,7 @@ def test_render_names_every_series():
         "reported": {(b, c): 0 for b in metrics.BLOCKER_TYPES for c in metrics.CLIENTS},
         "open": dict.fromkeys(metrics.BLOCKER_TYPES, 0),
         "resolved": dict.fromkeys(metrics.BLOCKER_TYPES, 0),
+        "mistakes": {},
     }
     body = metrics.render(data, NOW, 60)
     samples = [line for line in body.splitlines() if not line.startswith("#")]
