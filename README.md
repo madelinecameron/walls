@@ -190,6 +190,10 @@ You need Postgres with [pgvector](https://github.com/pgvector/pgvector). For an 
 It needs no token and carries only counts. If a proxy exposes the server beyond the host, block
 `/metrics` there and scrape the local port.
 
+To see whether resolving walls cut repeat reports, `walls recurrence --as-of <time> --days 7`
+prints a read-only before/after comparison as JSON; [docs/recurrence.md](docs/recurrence.md)
+explains the numbers and their limits.
+
 ## Security
 
 - Every request except `GET /healthz` and `GET /metrics` needs `Authorization: Bearer <token>`. The token is

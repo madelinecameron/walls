@@ -79,7 +79,8 @@ from 07:00 in `timezone`, once per week. `walls digest-preview` prints it withou
 
 ### CLI (`src/walls/cli.py`)
 
-`serve`, `migrate`, `init`, `install {claude,codex,print}`, `rotate-token`, `digest-preview`.
+`serve`, `migrate`, `init`, `install {claude,codex,print}`, `rotate-token`, `digest-preview`,
+`recurrence` (read-only before/after comparison around resolutions, `docs/recurrence.md`).
 Config comes from a TOML file (`--config`, `$WALLS_CONFIG`, or `./walls.toml`) with `WALLS_*`
 environment variables winning (`src/walls/config.py`). The README lists every setting.
 
