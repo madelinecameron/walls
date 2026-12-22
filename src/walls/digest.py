@@ -182,7 +182,9 @@ async def run_if_due(
         cur = await conn.execute("SELECT 1 FROM digests WHERE week = %s", (week,))
         if await cur.fetchone():
             return None
-        cur = await conn.execute("SELECT 1 FROM occurrences LIMIT 1")
+        cur = await conn.execute(
+            "SELECT 1 FROM occurrences UNION ALL SELECT 1 FROM mistake_occurrences LIMIT 1"
+        )
         if await cur.fetchone() is None:
             return None
     await refresh_remedies(db, ai, settings, now)

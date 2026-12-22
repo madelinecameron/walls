@@ -133,3 +133,42 @@ async def test_unknown_kind_or_cause_is_rejected(db, ai, settings):
             await server.call_tool("mistake_report", {**args, **bad})
     await server.call_tool("mistake_report", {**args, "kind": "wrong_fact", "cause": "unknown"})
     assert len(await top(db)) == 1
+
+
+async def test_correction_recorded_before_the_window_is_still_shown(db, ai, settings):
+    from datetime import timedelta
+
+    await report_mistake(db, ai, settings, mistake(), NOW - timedelta(days=60))
+    await report_mistake(db, ai, settings, mistake(correct=None), NOW)
+    [row] = await top(db, window_days=30)
+    assert row["recent"] == 1
+    assert row["correct"] == "deploy-cli --host backoffice"
+
+
+async def test_cause_filter_uses_each_report_and_repo_is_scrubbed(db, ai, settings):
+    secret = "ghp_" + "b" * 30
+    await report_mistake(db, ai, settings, mistake(cause="unknown"), NOW)
+    await report_mistake(
+        db, ai, settings, mistake(cause="wrong_docs", repo=f"https://{secret}@h/r"), NOW
+    )
+    [row] = await top(db, cause="wrong_docs")
+    assert row["recent"] == 1
+    assert row["cause"] == "wrong_docs"
+    async with db.connect() as conn:
+        cur = await conn.execute("SELECT repo FROM mistake_occurrences WHERE repo IS NOT NULL")
+        assert secret not in (await cur.fetchone())["repo"]
+
+
+async def test_digest_sends_when_only_mistakes_exist(db, ai, settings):
+    import httpx
+
+    sent = []
+
+    def hook(request):
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    await report_mistake(db, ai, settings, mistake(), NOW)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hook)) as http:
+        assert await digest.run_if_due(db, ai, settings, http, NOW)
+    assert len(sent) == 1

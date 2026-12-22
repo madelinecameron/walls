@@ -414,7 +414,9 @@ def _clean_mistake(report: MistakeReport) -> MistakeReport:
     return replace(
         report,
         what_happened=scrub(report.what_happened.strip()),
-        source=scrub(report.source.strip().lower()),
+        source=scrub(report.source.strip()).lower(),
+        repo=scrub(report.repo.strip()) if report.repo else None,
+        machine=scrub(report.machine.strip()) if report.machine else None,
         correct=text(report.correct),
         evidence=text(report.evidence),
         suggested_fix=text(report.suggested_fix),
@@ -558,11 +560,12 @@ async def top_mistakes(
     suggested fix, and the count by who found it."""
     cur = await conn.execute(
         """
-        SELECT m.id, m.source, m.cause,
-               count(*) AS recent,
-               count(*) FILTER (WHERE o.found_by = 'owner') AS found_by_owner,
-               count(*) FILTER (WHERE o.found_by = 'failed') AS found_by_failed,
-               count(*) FILTER (WHERE o.found_by = 'agent') AS found_by_agent,
+        SELECT m.id, m.source,
+               (array_agg(o.cause ORDER BY o.created_at DESC, o.id DESC))[1] AS cause,
+               count(*) FILTER (WHERE o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS recent,
+               count(*) FILTER (WHERE o.found_by = 'owner' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_owner,
+               count(*) FILTER (WHERE o.found_by = 'failed' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_failed,
+               count(*) FILTER (WHERE o.found_by = 'agent' AND o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) AS found_by_agent,
                (array_agg(o.kind ORDER BY o.created_at DESC, o.id DESC))[1] AS kind,
                (array_agg(o.what_happened ORDER BY o.created_at DESC, o.id DESC))[1]
                    AS what_happened,
@@ -575,10 +578,9 @@ async def top_mistakes(
                max(o.created_at) AS last_seen
           FROM mistakes m
           JOIN mistake_occurrences o ON o.mistake_id = m.id
-         WHERE o.created_at >= %(since)s
-           AND (%(cause)s::text IS NULL OR m.cause = %(cause)s)
-           AND (%(source)s::text IS NULL OR m.source = %(source)s)
+         WHERE (%(source)s::text IS NULL OR m.source = %(source)s)
          GROUP BY m.id
+        HAVING count(*) FILTER (WHERE o.created_at >= %(since)s AND (%(cause)s::text IS NULL OR o.cause = %(cause)s)) > 0
          ORDER BY recent DESC, last_seen DESC, m.id
          LIMIT %(limit)s
         """,

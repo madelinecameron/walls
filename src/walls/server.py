@@ -78,8 +78,9 @@ Report it right away, then correct yourself in chat as usual. Never wait on it a
 Also call it when the human says you asked something they already answered, or repeated work that
 was already done. Use needless_question or repeated_work. A question only the human can answer is
 not a mistake. A change of mind or a new preference is not a mistake: do not report it.
-Name the source that misled you. Use agent_error when the right information was in this session,
-and missing_context when it was recorded somewhere else and you were not shown it. Do not blame a
+Name the tool, doc or service that misled you as the source. Set cause to agent_error when the
+right information was in this session (source none), and to missing_context when it was recorded
+somewhere else and you were not shown it (source: the place that had the answer). Do not blame a
 tool without evidence. Never include secret values.
 
 Use wall_merge, wall_keep_separate and wall_resolve only when the human asks you to, or when you
