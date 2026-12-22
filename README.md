@@ -82,12 +82,14 @@ seen at least 3 times.
    system counts as another occurrence of that wall. A weaker match creates a new wall and flags
    the pair as a possible duplicate. Anything else becomes a new wall.
 
-The server exposes six tools:
+The server exposes eight tools:
 
 | Tool | What it does |
 |---|---|
 | `wall_report` | Log a wall |
 | `walls_top` | Walls ranked by occurrences, with suggested fixes |
+| `mistake_report` | Log a time an agent gave wrong information or was corrected, with its cause and source |
+| `mistakes_top` | Mistakes ranked by occurrences, with cause, source, correction and fix |
 | `wall_resolve` | Marks a wall fixed |
 | `walls_review` | Review walls that may be duplicates |
 | `wall_merge` | Merge a duplicate into another wall |
@@ -182,6 +184,7 @@ You need Postgres with [pgvector](https://github.com/pgvector/pgvector). For an 
 | Series | Type | What |
 | --- | --- | --- |
 | `walls_reported_total{blocker_type,client}` | counter | Reports agents sent. `client` is `claude`, `codex`, `other` or `unknown` |
+| `walls_mistakes_reported_total{kind,cause,found_by,client}` | counter | Agent mistakes reported |
 | `walls_open{blocker_type}` | gauge | Walls not yet resolved |
 | `walls_resolved{blocker_type}` | gauge | Walls resolved and not reopened since |
 | `walls_last_seen_timestamp_seconds` | gauge | When the database was last read |
@@ -248,7 +251,8 @@ JSON POST every Monday from 07:00 in `timezone`:
 }
 ```
 
-`to` appears only when set; `handled` and `heads_up` only when they have lines. With
+`to` appears only when set; `handled`, `heads_up` and `mistakes` (the week's top five agent
+mistakes) only when they have lines. With
 `webhook_token` set, the request carries `Authorization: Bearer <webhook_token>`. Any 2xx
 response counts as sent, and a failed send is retried, so each week goes out once.
 `walls digest-preview` prints this week's digest without sending it.

@@ -43,7 +43,22 @@ async def collect(conn: AsyncConnection[DictRow]) -> dict[str, Any]:
     for row in await rows.fetchall():
         if row["blocker_type"] in by_status.get(row["status"], {}):
             by_status[row["status"]][row["blocker_type"]] = row["n"]
-    return {"reported": reported, "open": by_status["open"], "resolved": by_status["resolved"]}
+    mistakes: dict[tuple[str, str, str, str], int] = {}
+    rows = await conn.execute(
+        """
+        SELECT kind, cause, found_by, client, count(*) AS n
+          FROM mistake_occurrences GROUP BY 1, 2, 3, 4
+        """
+    )
+    for row in await rows.fetchall():
+        key = (row["kind"], row["cause"], row["found_by"], _client(row["client"]))
+        mistakes[key] = mistakes.get(key, 0) + row["n"]
+    return {
+        "reported": reported,
+        "open": by_status["open"],
+        "resolved": by_status["resolved"],
+        "mistakes": mistakes,
+    }
 
 
 def render(data: dict[str, Any], now: datetime, interval_seconds: int) -> str:
@@ -60,6 +75,18 @@ def render(data: dict[str, Any], now: datetime, interval_seconds: int) -> str:
         lines += [f"# HELP walls_{name} {help_text}", f"# TYPE walls_{name} gauge"]
         for blocker_type, n in sorted(data[name].items()):
             lines.append(f'walls_{name}{{blocker_type="{blocker_type}"}} {n}')
+    lines += [
+        (
+            "# HELP walls_mistakes_reported_total Agent mistakes reported, by kind, cause, found_by"
+            " and client."
+        ),
+        "# TYPE walls_mistakes_reported_total counter",
+    ]
+    for (kind, cause, found_by, client), n in sorted(data["mistakes"].items()):
+        lines.append(
+            f'walls_mistakes_reported_total{{kind="{kind}",cause="{cause}",'
+            f'found_by="{found_by}",client="{client}"}} {n}'
+        )
     lines += [
         "# HELP walls_last_seen_timestamp_seconds When walls last read its database.",
         "# TYPE walls_last_seen_timestamp_seconds gauge",

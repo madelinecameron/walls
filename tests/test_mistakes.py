@@ -1,0 +1,135 @@
+import pytest
+
+from walls import digest, metrics, recurrence, store
+from walls.server import build_server
+from walls.store import MistakeReport, Report, report_mistake, report_wall
+
+from .conftest import NOW
+
+
+def mistake(**over):
+    base = {
+        "kind": "bad_command",
+        "what_happened": "Gave deploy-cli with a user name in the host; deploy-cli rejects it",
+        "cause": "missing_docs",
+        "source": "deploy-cli",
+        "found_by": "failed",
+        "correct": "deploy-cli --host backoffice",
+    }
+    return MistakeReport(**{**base, **over})
+
+
+async def top(db, **kw):
+    async with db.connect() as conn:
+        return await store.top_mistakes(conn, NOW, **kw)
+
+
+async def test_report_is_stored_and_ranked(db, ai, settings):
+    out = await report_mistake(db, ai, settings, mistake(evidence="bad host"), NOW)
+    assert out["status"] == "logged"
+    assert out["new_mistake"] is True
+    assert out["times_seen"] == 1
+    [row] = await top(db)
+    assert row["cause"] == "missing_docs"
+    assert row["source"] == "deploy-cli"
+    assert row["correct"] == "deploy-cli --host backoffice"
+    assert row["evidence"] == "bad host"
+    assert row["found_by"] == {"owner": 0, "failed": 1, "agent": 0}
+
+
+async def test_same_mistake_twice_counts_twice(db, ai, settings):
+    await report_mistake(db, ai, settings, mistake(), NOW)
+    again = await report_mistake(db, ai, settings, mistake(found_by="owner"), NOW)
+    assert again["new_mistake"] is False
+    assert again["times_seen"] == 2
+    [row] = await top(db)
+    assert row["recent"] == 2
+    assert row["found_by"] == {"owner": 1, "failed": 1, "agent": 0}
+
+
+async def test_different_sources_stay_separate(db, ai, settings):
+    await report_mistake(db, ai, settings, mistake(), NOW)
+    other = await report_mistake(db, ai, settings, mistake(source="records"), NOW)
+    assert other["new_mistake"] is True
+    assert len(await top(db)) == 2
+    assert len(await top(db, source="records")) == 1
+    assert await top(db, cause="infra") == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "cause", "source"),
+    [
+        ("needless_question", "missing_context", "records"),
+        ("repeated_work", "missing_context", "earlier_session"),
+        ("wrong_fact", "agent_error", "none"),
+    ],
+)
+async def test_kinds_and_causes_are_accepted(db, ai, settings, kind, cause, source):
+    await report_mistake(db, ai, settings, mistake(kind=kind, cause=cause, source=source), NOW)
+    [row] = await top(db)
+    assert (row["kind"], row["cause"]) == (kind, cause)
+
+
+async def test_mistakes_do_not_touch_walls(db, ai, settings):
+    wall = Report("Rotate the Vault token", "vault", "credential", "Token is dead")
+    await report_wall(db, ai, settings, wall, NOW)
+
+    async def snapshot():
+        async with db.connect() as conn:
+            return (
+                await store.top_walls(conn, NOW),
+                (await metrics.collect(conn))["reported"],
+                {**await recurrence.report(db, NOW, 7), "observed_at": None},
+            )
+
+    before = await snapshot()
+    await report_mistake(db, ai, settings, mistake(), NOW)
+    assert await snapshot() == before
+
+
+async def test_credentials_are_scrubbed(db, ai, settings, litellm):
+    secret = "ghp_" + "a" * 30
+    await report_mistake(
+        db,
+        ai,
+        settings,
+        mistake(what_happened=f"Used token {secret} wrongly", evidence=f"auth {secret}"),
+        NOW,
+    )
+    [row] = await top(db)
+    assert secret not in row["what_happened"]
+    assert secret not in row["evidence"]
+    assert all(secret not in text for text in litellm.embed_inputs)
+
+
+async def test_queued_while_embeddings_fail_then_placed(db, ai, settings, litellm):
+    litellm.embeddings_down = True
+    out = await report_mistake(db, ai, settings, mistake(), NOW)
+    assert out["status"] == "queued"
+    assert await top(db) == []
+    litellm.embeddings_down = False
+    assert await store.sweep(db, ai, settings, NOW) == 1
+    assert len(await top(db)) == 1
+
+
+async def test_metric_and_digest_include_mistakes(db, ai, settings):
+    await report_mistake(db, ai, settings, mistake(client="claude"), NOW)
+    async with db.connect() as conn:
+        data = await metrics.collect(conn)
+    assert data["mistakes"] == {("bad_command", "missing_docs", "failed", "claude"): 1}
+    assert (
+        'walls_mistakes_reported_total{kind="bad_command",cause="missing_docs",'
+        'found_by="failed",client="claude"} 1'
+    ) in metrics.render(data, NOW, 60)
+    body = digest.compose(await digest.collect(db, settings, NOW))
+    assert body["mistakes"][0].startswith("#1 1x [missing_docs] deploy-cli:")
+
+
+async def test_unknown_kind_or_cause_is_rejected(db, ai, settings):
+    server = build_server(db, ai, settings)
+    args = {"what_happened": "Said something wrong", "source": "x", "found_by": "agent"}
+    for bad in ({"kind": "oops", "cause": "unknown"}, {"kind": "wrong_fact", "cause": "nope"}):
+        with pytest.raises(Exception):  # noqa: B017
+            await server.call_tool("mistake_report", {**args, **bad})
+    await server.call_tool("mistake_report", {**args, "kind": "wrong_fact", "cause": "unknown"})
+    assert len(await top(db)) == 1

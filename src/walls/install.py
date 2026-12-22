@@ -28,6 +28,15 @@ clicking through a web UI, touching hardware. Use blocker_type `human_judgment` 
 asking for a decision rather than an action. Do not report ordinary clarifying questions, or
 actions you could have done yourself. Write `action_needed` as the general action ("Rotate the
 Vault token"), and never include secret values.
+
+Call `mistake_report` when a command you gave the human fails because it was wrong, when the
+human corrects something you said or did, or when you find that you told them something wrong.
+Report it right away, then correct yourself in chat as usual. Never wait on it and never retry
+it. Also call it when the human says you asked something they already answered, or repeated work
+that was already done (`needless_question`, `repeated_work`). A question only the human can answer
+is not a mistake, and neither is a change of mind or a new preference. Name the source that
+misled you: `agent_error` when the right information was in this session, `missing_context` when
+it was recorded elsewhere and you were not shown it. Do not blame a tool without evidence.
 """
 
 

@@ -10,6 +10,10 @@ by hand, such as approving a permission or supplying a token. The server groups 
 same request into one *wall*, counts how often each wall comes back, and asks a model for a change
 that would remove it. The result is a ranked list of the manual steps that interrupt agent work.
 
+Agents also log each time they give the human wrong information or are corrected, with the cause
+and the source that misled them (`mistake_report`). These are kept apart from walls and ranked by
+`mistakes_top`, so the owner can see which tools, docs and services mislead agents.
+
 It is a Python 3.12 package (`src/walls`) that runs as one process backed by Postgres with
 pgvector, and talks to any OpenAI-compatible API for embeddings and suggested fixes.
 
@@ -31,6 +35,8 @@ pgvector, and talks to any OpenAI-compatible API for embeddings and suggested fi
 |---|---|
 | `wall_report` | Logs one report: `action_needed`, `system`, `blocker_type`, `why_blocked`, and optionally `suggested_fix`, `repo`, `machine` |
 | `walls_top` | Walls ranked by occurrences in a window, with suggested fixes |
+| `mistake_report` | Logs one agent mistake: `kind`, `what_happened`, `cause`, `source`, `found_by`, and optionally `correct`, `evidence`, `suggested_fix`, `repo`, `machine`. Repeats from the same `source` at or above `match_threshold` count as one mistake; there is no repeat window |
+| `mistakes_top` | Mistakes ranked by occurrences in a window (`limit`, `days`, `cause`, `source`), with latest `correct`, `evidence`, `suggested_fix` and counts by `found_by` |
 | `wall_resolve` | Marks a wall fixed |
 | `walls_review` | Lists pairs of walls that may be duplicates |
 | `wall_merge` | Merges one wall into another |

@@ -23,9 +23,11 @@ async def test_tools_are_the_ones_the_instructions_name(server):
         "walls_review",
         "wall_merge",
         "wall_keep_separate",
+        "mistake_report",
+        "mistakes_top",
     }
     for name in names:
-        assert name in INSTRUCTIONS or name in {"walls_top", "walls_review"}
+        assert name in INSTRUCTIONS or name in {"walls_top", "walls_review", "mistakes_top"}
 
 
 async def test_report_then_top_then_resolve(server):

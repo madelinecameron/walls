@@ -64,6 +64,14 @@ def _line(wall: dict[str, Any]) -> str:
     return _cut(text)
 
 
+def _mistake_line(mistake: dict[str, Any]) -> str:
+    text = f"#{mistake['id']} {mistake['recent']}x [{mistake['cause']}] {mistake['source']}: "
+    text += mistake["what_happened"]
+    if mistake["suggested_fix"]:
+        text += f" -> {mistake['suggested_fix']}"
+    return _cut(text)
+
+
 async def collect(db: Database, settings: Settings, now: datetime) -> dict[str, Any]:
     week_ago = now - timedelta(days=7)
     async with db.connect() as conn:
@@ -91,7 +99,14 @@ async def collect(db: Database, settings: Settings, now: datetime) -> dict[str, 
         )
         counts = await cur.fetchone()
         reviews = await store.pending_reviews(conn)
-    return {"top": top, "counts": counts, "reviews": len(reviews), "since": week_ago}
+        mistakes = await store.top_mistakes(conn, now, 7, 5)
+    return {
+        "top": top,
+        "counts": counts,
+        "reviews": len(reviews),
+        "since": week_ago,
+        "mistakes": mistakes,
+    }
 
 
 def compose(data: dict[str, Any]) -> dict[str, Any]:
@@ -117,6 +132,8 @@ def compose(data: dict[str, Any]) -> dict[str, Any]:
         "period": f"since {data['since']:%Y-%m-%d}",
         "needs_you": [_line(wall) for wall in data["top"]],
     }
+    if data["mistakes"]:
+        body["mistakes"] = [_mistake_line(m) for m in data["mistakes"]]
     if handled:
         body["handled"] = handled
     if heads_up:
