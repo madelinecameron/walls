@@ -159,19 +159,9 @@ async def test_cause_filter_uses_each_report_and_repo_is_scrubbed(db, ai, settin
         assert secret not in (await cur.fetchone())["repo"]
 
 
-async def test_digest_sends_when_only_mistakes_exist(db, ai, settings):
-    import httpx
-
-    sent = []
-
-    def hook(request):
-        sent.append(request)
-        return httpx.Response(200, json={})
-
+async def test_digest_runs_when_only_mistakes_exist(db, ai, settings):
     await report_mistake(db, ai, settings, mistake(), NOW)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(hook)) as http:
-        assert await digest.run_if_due(db, ai, settings, http, NOW)
-    assert len(sent) == 1
+    assert await digest.run_if_due(db, ai, settings, NOW)
 
 
 async def test_cause_filter_shows_the_matching_report(db, ai, settings):

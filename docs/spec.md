@@ -24,7 +24,7 @@ pgvector, and talks to any OpenAI-compatible API for embeddings and suggested fi
   `wall_report` (`src/walls/install.py`, `INSTRUCTIONS` in `src/walls/server.py`).
 - **The person running the agents** asks an agent for the top walls, fixes them, and tells the
   agent to mark them resolved. They run the server, usually with
-  `deploy/docker-compose.yml`, and can receive a weekly digest by webhook.
+  `deploy/docker-compose.yml`.
 - **Prometheus** can scrape `GET /metrics`.
 
 ## What it does today
@@ -83,12 +83,19 @@ its SHA-256 hash. `walls rotate-token` replaces it.
 
 ### Weekly digest (`src/walls/digest.py`)
 
-Off unless `webhook_url` is set. Then the server POSTs the week's top walls as JSON every Monday
-from 07:00 in `timezone`, once per week. `walls digest-preview` prints it without sending.
+`walls digest-preview` prints the week's top walls. Each Monday from 07:00 in `timezone` the
+server refreshes remedies, once per week. Nothing is sent.
+
+### Owner requests (`src/walls/owner.py`)
+
+`ask_owner` submits a request to the decision deck intake (`decision_intake.py` in hermes-scripts)
+with `source=walls` and records the response in `owner_requests`. `owner-verify` is the check the deck runs after a tap, passing while the request is
+still pending; `owner-resume` records the `DECISION_*` answer once the owner has answered.
+`withdraw_owner_request` closes a card settled elsewhere.
 
 ### CLI (`src/walls/cli.py`)
 
-`serve`, `migrate`, `init`, `install {claude,codex,print}`, `rotate-token`, `digest-preview`,
+`serve`, `migrate`, `init`, `install {claude,codex,print}`, `rotate-token`, `digest-preview`, `owner-verify`, `owner-resume`,
 `recurrence` (read-only before/after comparison around resolutions, `docs/recurrence.md`).
 Config comes from a TOML file (`--config`, `$WALLS_CONFIG`, or `./walls.toml`) with `WALLS_*`
 environment variables winning (`src/walls/config.py`). The README lists every setting.

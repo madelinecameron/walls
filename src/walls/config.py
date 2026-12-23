@@ -26,15 +26,18 @@ FILE_KEYS: dict[str, tuple[str, str]] = {
     "remedy_model": ("llm", "remedy_model"),
     "match_threshold": ("matching", "match_threshold"),
     "review_threshold": ("matching", "review_threshold"),
-    "digest_webhook_url": ("digest", "webhook_url"),
-    "digest_webhook_token": ("digest", "webhook_token"),
-    "digest_to": ("digest", "to"),
     "timezone": ("digest", "timezone"),
     "digest_top": ("digest", "top"),
     "window_days": ("digest", "window_days"),
     "remedy_min_occurrences": ("digest", "remedy_min_occurrences"),
     "remedy_limit": ("digest", "remedy_limit"),
+    "owner_intake_command": ("owner", "intake_command"),
+    "owner_hook_script": ("owner", "hook_script"),
 }
+
+
+# Digest webhook settings from before owner requests moved to the decision deck; still accepted.
+RETIRED = {("digest", "webhook_url"), ("digest", "webhook_token"), ("digest", "to")}
 
 
 class ConfigError(SystemExit):
@@ -56,14 +59,15 @@ class Settings:
     remedy_model: str = "gpt-4.1-mini"
     match_threshold: float = 0.72
     review_threshold: float = 0.65
-    digest_webhook_url: str = ""
-    digest_webhook_token: str = ""
-    digest_to: str = ""
     timezone: str = "UTC"
     digest_top: int = 5
     window_days: int = 30
     remedy_min_occurrences: int = 3
     remedy_limit: int = 10
+    # How to run hermes-scripts' decision_intake.py, as a shell-split command line.
+    owner_intake_command: str = "python3 ~/.hermes/scripts/decision_intake.py"
+    # A script in that directory that runs `walls owner-verify|owner-resume <action_key>`.
+    owner_hook_script: str = ""
 
     def __post_init__(self) -> None:
         try:
@@ -94,15 +98,6 @@ class Settings:
                 + ", ".join(f"{_file_name(n)} (WALLS_{n.upper()})" for n in missing)
             )
 
-    def check_digest(self) -> None:
-        """A digest token or recipient without a webhook to send to is a mistake worth stopping for."""
-        if self.digest_webhook_token or self.digest_to:
-            self.require("digest_webhook_url")
-
-    @property
-    def digest_enabled(self) -> bool:
-        return bool(self.digest_webhook_url)
-
     @property
     def mcp_url(self) -> str:
         if self.public_url:
@@ -132,6 +127,8 @@ def _read_file(path: Path) -> dict[str, Any]:
         entries = value.items() if isinstance(value, dict) else [(key, value)]
         section = key if isinstance(value, dict) else ""
         for sub, item in entries:
+            if (section, sub) in RETIRED:
+                continue
             name = by_place.get((section, sub))
             if name is None:
                 where = f"[{section}] {sub}" if section else sub

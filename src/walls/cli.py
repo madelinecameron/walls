@@ -2,11 +2,12 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import secrets
 from datetime import datetime
 from pathlib import Path
 
-from . import digest, install, recurrence, tokens
+from . import digest, install, owner, recurrence, tokens
 from .config import DEFAULT_CONFIG, ConfigError, Settings
 from .db import Database, migrate
 from .server import announce, serve
@@ -42,12 +43,13 @@ remedy_model = "gpt-4.1-mini"
 match_threshold = 0.72
 review_threshold = 0.65
 
+[owner]
+# Requests to the owner go to the decision deck intake of hermes-scripts.
+# intake_command = "python3 ~/.hermes/scripts/decision_intake.py"
+# A script in that directory that runs `walls owner-verify|owner-resume <action_key>`.
+# hook_script = "walls_hook.py"
+
 [digest]
-# Optional. Set webhook_url to POST a weekly digest as JSON. The token is sent as
-# "Authorization: Bearer <webhook_token>", and `to` is passed through as ["<to>"].
-# webhook_url = "https://hooks.example.com/walls"
-# webhook_token = "..."
-# to = "you@example.com"
 timezone = "UTC"
 top = 5
 window_days = 30
@@ -60,6 +62,23 @@ async def _preview(settings: Settings) -> None:
     db = Database(settings.database_url)
     body = digest.compose(await digest.collect(db, settings, settings.now()))
     print(json.dumps(body, indent=2))
+
+
+def _owner_hook(args: argparse.Namespace, settings: Settings) -> None:
+    """The verify and resume hooks the decision deck runs; exit 0 passes."""
+    db = Database(settings.database_url)
+    if args.command == "owner-verify":
+        if not asyncio.run(owner.verify(db, args.action_key)):
+            raise SystemExit(1)
+        return
+    answer = os.environ.get("DECISION_ANSWER", "reply")
+    text = os.environ.get("DECISION_TEXT", "")
+    decision = os.environ.get("DECISION_ID")
+    asyncio.run(
+        owner.resolve(
+            db, args.action_key, answer, text, settings.now(), int(decision) if decision else None
+        )
+    )
 
 
 def _aware_time(text: str) -> datetime:
@@ -135,7 +154,13 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="run the MCP server")
     commands.add_parser("migrate", help="apply database migrations")
-    commands.add_parser("digest-preview", help="print this week's digest without sending it")
+    commands.add_parser("digest-preview", help="print this week's digest")
+    for name, text in (
+        ("owner-verify", "decision deck verify hook: pass while the request is waiting"),
+        ("owner-resume", "decision deck resume hook: record the owner's answer (DECISION_*)"),
+    ):
+        hook = commands.add_parser(name, help=text)
+        hook.add_argument("action_key")
     commands.add_parser(
         "rotate-token",
         help="replace the generated auth token and print the new one; the old one stops working",
@@ -195,6 +220,8 @@ def main() -> None:
         settings.require("database_url")
         if args.command == "migrate":
             print(asyncio.run(migrate(Database(settings.database_url))))
+        elif args.command in ("owner-verify", "owner-resume"):
+            _owner_hook(args, settings)
         elif args.command == "recurrence":
             _recurrence(args, settings)
         else:

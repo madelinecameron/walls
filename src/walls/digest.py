@@ -1,11 +1,9 @@
-"""The weekly DIGEST. A script ranks the walls; a model only writes a suggested fix for a wall
+"""The weekly digest, read with `walls digest-preview`. A script ranks the walls; a model only writes a suggested fix for a wall
 that keeps recurring, and only again once the wall has doubled since the last suggestion."""
 
 import logging
 from datetime import datetime, time, timedelta
 from typing import Any
-
-import httpx
 
 from . import store
 from .ai import AI, AIError
@@ -146,35 +144,9 @@ def is_due(now: datetime) -> bool:
     return now.weekday() > 0 or now.time() >= SEND_HOUR
 
 
-def payload(settings: Settings, body: dict[str, Any]) -> dict[str, Any]:
-    message: dict[str, Any] = {"type": "DIGEST", "body": body}
-    if settings.digest_to:
-        message["to"] = [settings.digest_to]
-    return message
-
-
-async def send(settings: Settings, body: dict[str, Any], http: httpx.AsyncClient) -> str | None:
-    """POST the digest to the webhook. Returns the receiver's message_id when it gives one."""
-    token = settings.digest_webhook_token
-    response = await http.post(
-        settings.digest_webhook_url,
-        json=payload(settings, body),
-        headers={"Authorization": f"Bearer {token}"} if token else {},
-        timeout=20,
-    )
-    response.raise_for_status()
-    try:
-        message_id = response.json().get("message_id")
-    except (ValueError, AttributeError):
-        return None
-    return str(message_id) if message_id is not None else None
-
-
-async def run_if_due(
-    db: Database, ai: AI, settings: Settings, http: httpx.AsyncClient, now: datetime
-) -> str | None:
-    """Send this week's digest unless it went out already. Returns the ISO week when it sends.
-    A failure leaves no row, so the next tick tries again."""
+async def run_if_due(db: Database, ai: AI, settings: Settings, now: datetime) -> str | None:
+    """Refresh the remedies once a week, from Monday's send time. Returns the ISO week when it
+    runs. Nothing is sent: the digest is read with `walls digest-preview`."""
     if not is_due(now):
         return None
     week = week_key(now)
@@ -188,11 +160,6 @@ async def run_if_due(
         if await cur.fetchone() is None:
             return None
     await refresh_remedies(db, ai, settings, now)
-    body = compose(await collect(db, settings, now))
-    message_id = await send(settings, body, http)
     async with db.connect() as conn:
-        await conn.execute(
-            "INSERT INTO digests (week, sent_at, mail_id) VALUES (%s, %s, %s)",
-            (week, now, message_id),
-        )
+        await conn.execute("INSERT INTO digests (week, sent_at) VALUES (%s, %s)", (week, now))
     return week

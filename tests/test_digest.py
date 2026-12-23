@@ -1,9 +1,4 @@
-import json
-from dataclasses import replace
 from datetime import timedelta
-
-import httpx
-import pytest
 
 from tests.conftest import NOW
 from tests.test_store import vault
@@ -12,93 +7,29 @@ from walls import digest, store
 MONDAY_6AM = NOW.replace(hour=6)
 
 
-class FakeWebhook:
-    def __init__(self) -> None:
-        self.sent: list[dict] = []
-        self.requests: list[httpx.Request] = []
-        self.down = False
-        self.reply: dict | None = None
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        if self.down:
-            return httpx.Response(503)
-        self.requests.append(request)
-        self.sent.append(json.loads(request.content))
-        if self.reply is None:
-            return httpx.Response(204)
-        return httpx.Response(200, json=self.reply)
-
-
-@pytest.fixture
-def webhook() -> FakeWebhook:
-    return FakeWebhook()
-
-
-@pytest.fixture
-def http(webhook: FakeWebhook) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.MockTransport(webhook))
-
-
 async def seed(db, ai, settings, times, **overrides):
     for _ in range(times):
         await store.report_wall(db, ai, settings, vault(**overrides), NOW)
 
 
-async def test_sends_once_per_week_to_the_webhook(db, ai, settings, webhook, http):
-    await seed(db, ai, settings, 1)
+async def test_refreshes_once_per_week_and_sends_nothing(db, ai, settings, litellm):
+    await seed(db, ai, settings, 3)
 
-    assert await digest.run_if_due(db, ai, settings, http, NOW) == digest.week_key(NOW)
-    assert await digest.run_if_due(db, ai, settings, http, NOW) is None
-    assert len(webhook.sent) == 1
-    request = webhook.requests[0]
-    assert str(request.url) == settings.digest_webhook_url
-    assert request.headers["authorization"] == "Bearer key"
-    assert webhook.sent[0]["to"] == [settings.digest_to]
-    assert webhook.sent[0]["type"] == "DIGEST"
+    assert await digest.run_if_due(db, ai, settings, NOW) == digest.week_key(NOW)
+    assert await digest.run_if_due(db, ai, settings, NOW) is None
+    assert len(litellm.remedy_calls) == 1
 
     later = NOW + timedelta(days=7)
-    assert await digest.run_if_due(db, ai, settings, http, later) == digest.week_key(later)
+    assert await digest.run_if_due(db, ai, settings, later) == digest.week_key(later)
 
 
-async def test_records_the_message_id_the_receiver_returns(db, ai, settings, webhook, http):
+async def test_not_before_monday_morning(db, ai, settings):
     await seed(db, ai, settings, 1)
-    webhook.reply = {"message_id": "m1"}
-
-    await digest.run_if_due(db, ai, settings, http, NOW)
-
-    async with db.connect() as conn:
-        cur = await conn.execute("SELECT mail_id FROM digests")
-        assert (await cur.fetchone())["mail_id"] == "m1"
+    assert await digest.run_if_due(db, ai, settings, MONDAY_6AM) is None
 
 
-async def test_token_and_recipient_are_optional(db, ai, settings, webhook, http):
-    await seed(db, ai, settings, 1)
-    bare = replace(settings, digest_webhook_token="", digest_to="")
-
-    assert await digest.run_if_due(db, ai, bare, http, NOW)
-    assert "authorization" not in webhook.requests[0].headers
-    assert "to" not in webhook.sent[0]
-
-
-async def test_not_before_monday_morning(db, ai, settings, webhook, http):
-    await seed(db, ai, settings, 1)
-    assert await digest.run_if_due(db, ai, settings, http, MONDAY_6AM) is None
-    assert webhook.sent == []
-
-
-async def test_nothing_is_sent_before_the_first_report(db, ai, settings, webhook, http):
-    assert await digest.run_if_due(db, ai, settings, http, NOW) is None
-    assert webhook.sent == []
-
-
-async def test_a_failed_send_is_tried_again(db, ai, settings, webhook, http):
-    await seed(db, ai, settings, 1)
-    webhook.down = True
-    with pytest.raises(httpx.HTTPStatusError):
-        await digest.run_if_due(db, ai, settings, http, NOW)
-
-    webhook.down = False
-    assert await digest.run_if_due(db, ai, settings, http, NOW)
+async def test_nothing_runs_before_the_first_report(db, ai, settings):
+    assert await digest.run_if_due(db, ai, settings, NOW) is None
 
 
 async def test_only_recurring_walls_get_a_model_suggestion(db, ai, settings, litellm):
@@ -122,14 +53,13 @@ async def test_suggestion_is_rewritten_only_after_the_wall_doubles(db, ai, setti
     assert len(litellm.remedy_calls) == 2
 
 
-async def test_unusable_model_answer_does_not_stop_the_digest(
-    db, ai, settings, litellm, webhook, http
-):
+async def test_unusable_model_answer_does_not_stop_the_digest(db, ai, settings, litellm):
     await seed(db, ai, settings, 3)
     litellm.remedy_answer = "I cannot help with that"
 
-    assert await digest.run_if_due(db, ai, settings, http, NOW)
-    assert "->" not in webhook.sent[0]["body"]["needs_you"][0]
+    assert await digest.run_if_due(db, ai, settings, NOW)
+    body = digest.compose(await digest.collect(db, settings, NOW))
+    assert "->" not in body["needs_you"][0]
 
 
 async def test_digest_body_shows_rank_fix_and_flags(db, ai, settings):

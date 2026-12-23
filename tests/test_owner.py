@@ -1,0 +1,228 @@
+import argparse
+import asyncio
+import json
+from dataclasses import replace
+
+import pytest
+
+from tests.conftest import NOW
+from tests.test_store import vault
+from walls import cli, owner, store
+
+KEY = "renew-credential:github-token"
+
+
+class FakeIntake:
+    """Stands in for hermes-scripts' decision_intake.py: no hard stop (or a reversible action) is
+    sent back, an open card for the same action_key is merged into, anything else opens a card."""
+
+    def __init__(self) -> None:
+        self.cards: dict[str, str] = {}  # action_key -> source that opened it
+        self.waiting: list[dict] = []
+        self.withdrawn: list[str] = []
+
+    def __call__(self, command: list[str], stdin: str | None = None) -> str:
+        if command[-2] == "withdraw":
+            self.withdrawn.append(command[-1])
+            return json.dumps({"status": "withdrawn", "decision_id": 1})
+        req = json.loads(stdin)
+        if not req.get("hard_stop") or req.get("reversible"):
+            return json.dumps(
+                {
+                    "status": "sent_back",
+                    "answer": f"Take your own recommendation: {req['recommendation']}",
+                    "why": "Not asked: no hard stop. Rules 2 and 4 of ops/DELEGATION.md.",
+                }
+            )
+        self.waiting.append(req)
+        if req["action_key"] in self.cards:
+            return json.dumps({"status": "merged", "decision_id": 7})
+        self.cards[req["action_key"]] = req["source"]
+        return json.dumps({"status": "card", "decision_id": 7})
+
+
+def request(**overrides):
+    return {
+        "action_key": KEY,
+        "hard_stop": "credential",
+        "recommendation": "Rotate it",
+        "reason": "The token expired",
+        **overrides,
+    }
+
+
+async def test_no_hard_stop_is_sent_back_and_the_work_completes_with_no_card(db, ai, settings):
+    intake = FakeIntake()
+
+    async def work() -> str:
+        """Asks, and on a send-back takes its own recommendation and finishes the job."""
+        response = await owner.ask(
+            db, settings, request(hard_stop="", action_key="restart:app"), NOW, intake
+        )
+        assert response["status"] == "sent_back"
+        await store.report_wall(db, ai, settings, vault(), NOW)
+        return "done"
+
+    assert await asyncio.wait_for(work(), 5) == "done"
+
+    assert intake.cards == {}
+    [row] = await owner.requests(db)
+    assert row["status"] == "sent_back"
+    assert "Take your own recommendation: Rotate it" in row["answer"]
+    assert "no hard stop" in row["why"]
+    async with db.connect() as conn:
+        cur = await conn.execute("SELECT count(*) AS n FROM walls")
+        assert (await cur.fetchone())["n"] == 1
+
+
+async def test_a_match_with_another_sources_card_attaches_to_it(db, settings):
+    intake = FakeIntake()
+    intake.cards[KEY] = "foreman"
+
+    response = await owner.ask(db, settings, request(), NOW, intake)
+
+    assert response == {"status": "merged", "decision_id": 7}
+    assert intake.cards == {KEY: "foreman"}
+    assert intake.waiting[0]["source"] == "walls"
+    [row] = await owner.requests(db, "pending")
+    assert row["decision_id"] == 7
+
+
+async def test_request_carries_the_source_and_hooks(db, settings):
+    intake = FakeIntake()
+    await owner.ask(db, settings, request(source="other"), NOW, intake)
+
+    sent = intake.waiting[0]
+    assert sent["source"] == "walls"
+    assert sent["verify_hook"] == ["walls_hook.py", "verify", KEY]
+    assert sent["resume_hook"] == ["walls_hook.py", "resume", KEY]
+
+
+async def test_after_a_tap_the_verify_hook_runs_and_the_work_resumes(
+    db, ai, settings, database_url, monkeypatch
+):
+    await owner.ask(db, settings, request(), NOW, FakeIntake())
+    live = replace(settings, database_url=database_url)
+    hook = argparse.Namespace(action_key=KEY)
+
+    async def blocked_work():
+        """Waits on the owner, then goes on to report a wall."""
+        while await owner.requests(db, "pending"):
+            await asyncio.sleep(0.05)
+        [row] = await owner.requests(db)
+        return row["status"], await store.report_wall(db, ai, settings, vault(), NOW)
+
+    work = asyncio.create_task(blocked_work())
+    await asyncio.sleep(0.1)
+    assert not work.done()
+
+    # the deck's hooks: verify after the tap, then resume with the answer in the environment
+    monkeypatch.setenv("DECISION_ANSWER", "approve")
+    monkeypatch.setenv("DECISION_TEXT", "")
+    monkeypatch.setenv("DECISION_ID", "7")
+    hook.command = "owner-verify"
+    await asyncio.to_thread(cli._owner_hook, hook, live)
+    hook.command = "owner-resume"
+    await asyncio.to_thread(cli._owner_hook, hook, live)
+
+    status, wall = await asyncio.wait_for(work, 5)
+    assert status == "approve"
+    assert wall["wall_id"]
+    hook.command = "owner-verify"
+    with pytest.raises(SystemExit):  # nothing waits any more
+        await asyncio.to_thread(cli._owner_hook, hook, live)
+
+
+async def test_work_unrelated_to_a_pending_card_keeps_running(db, ai, settings):
+    await owner.ask(db, settings, request(), NOW, FakeIntake())
+
+    wall = await store.report_wall(db, ai, settings, vault(), NOW)
+
+    assert wall["wall_id"]
+    [row] = await owner.requests(db)
+    assert row["status"] == "pending"
+
+
+async def test_withdraw_closes_the_card_and_the_request(db, settings):
+    intake = FakeIntake()
+    await owner.ask(db, settings, request(), NOW, intake)
+
+    await owner.withdraw(db, settings, KEY, NOW, intake)
+
+    assert intake.withdrawn == [KEY]
+    [row] = await owner.requests(db)
+    assert row["status"] == "withdrawn"
+
+
+async def test_secrets_are_scrubbed_before_submit_and_storage(db, settings):
+    intake = FakeIntake()
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"
+
+    await owner.ask(db, settings, request(reason=f"key is {secret}"), NOW, intake)
+
+    assert secret not in json.dumps(intake.waiting)
+    async with db.connect() as conn:
+        cur = await conn.execute("SELECT request::text AS r FROM owner_requests")
+        assert secret not in (await cur.fetchone())["r"]
+
+
+async def test_an_answer_that_lands_before_the_response_is_kept(db, settings):
+    class Fast(FakeIntake):
+        def __call__(self, command, stdin=None):
+            out = super().__call__(command, stdin)
+            asyncio.run(owner.resolve(db, KEY, "decline", "no", NOW))
+            return out
+
+    await owner.ask(db, settings, request(), NOW, Fast())
+
+    [row] = await owner.requests(db)
+    assert row["status"] == "decline"
+
+
+async def test_asking_needs_a_hook_script(db, settings):
+    with pytest.raises(owner.OwnerError, match="hook_script"):
+        await owner.ask(db, replace(settings, owner_hook_script=""), request(), NOW, FakeIntake())
+
+
+async def test_a_stale_hook_for_another_decision_leaves_the_request_pending(db, settings):
+    await owner.ask(db, settings, request(), NOW, FakeIntake())  # card 7
+
+    assert await owner.resolve(db, KEY, "approve", "", NOW, decision_id=3) == 0
+    [row] = await owner.requests(db)
+    assert row["status"] == "pending"
+
+
+async def test_only_walls_own_pending_requests_can_be_withdrawn(db, settings):
+    intake = FakeIntake()
+    intake.cards[KEY] = "foreman"
+
+    with pytest.raises(owner.OwnerError, match="no pending Walls request"):
+        await owner.withdraw(db, settings, KEY, NOW, intake)
+    assert intake.withdrawn == []
+
+
+async def test_owner_answers_are_scrubbed(db, settings):
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"
+    await owner.ask(db, settings, request(), NOW, FakeIntake())
+
+    await owner.resolve(db, KEY, "reply", f"use {secret}", NOW)
+
+    [row] = await owner.requests(db)
+    assert secret not in row["answer"]
+
+
+async def test_a_failed_submit_leaves_no_request_but_an_uncertain_one_stays(db, settings):
+    def failed(command, stdin=None):
+        raise owner.OwnerError("the intake failed: boom")
+
+    def garbled(command, stdin=None):
+        return "not json"
+
+    with pytest.raises(owner.OwnerError):
+        await owner.ask(db, settings, request(), NOW, failed)
+    assert await owner.requests(db) == []
+
+    with pytest.raises(ValueError):
+        await owner.ask(db, settings, request(), NOW, garbled)
+    [row] = await owner.requests(db)
+    assert row["status"] == "pending"
