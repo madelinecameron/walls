@@ -20,6 +20,7 @@ async def test_tools_are_the_ones_the_instructions_name(server):
         "wall_report",
         "walls_top",
         "wall_resolve",
+        "wall_progress",
         "walls_review",
         "wall_merge",
         "wall_keep_separate",
