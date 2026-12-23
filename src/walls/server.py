@@ -4,7 +4,6 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
-import httpx
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -15,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import digest, metrics, store, tokens
+from . import digest, metrics, owner, store, tokens
 from .ai import AI
 from .config import Settings
 from .db import Database, migrate
@@ -83,6 +82,11 @@ Name the tool, doc or service that misled you as the source. Set cause to agent_
 right information was in this session (source none), and to missing_context when it was recorded
 somewhere else and you were not shown it (source: the place that had the answer). Do not blame a
 tool without evidence. Never include secret values.
+
+To ask the owner for a decision or an action only they can take, call ask_owner. It returns at
+once: carry on with other work and read the answer later with owner_requests. When the answer is
+sent_back, take your recommendation. If the question gets settled elsewhere, call
+withdraw_owner_request.
 
 Use wall_merge, wall_keep_separate and wall_resolve only when the human asks you to, or when you
 have just built the fix they asked for.
@@ -240,6 +244,62 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
         """Mark a wall fixed and say what fixed it. If it is reported again it reopens."""
         return await _guarded(store.resolve_wall, wall_id, resolution, settings.now())
 
+    @mcp.tool(annotations=WRITE)
+    async def ask_owner(
+        action_key: Annotated[str, Field(min_length=3, max_length=200)],
+        recommendation: Annotated[str, Field(min_length=3, max_length=500)],
+        reason: Annotated[str, Field(min_length=3, max_length=1000)],
+        hard_stop: Annotated[str, Field(max_length=50)] = "",
+        reversible: bool = False,
+        question: Annotated[str | None, Field(max_length=300)] = None,
+        link: Annotated[str | None, Field(max_length=500)] = None,
+        expected_minutes: Annotated[int | None, Field(ge=1, le=600)] = None,
+        device: Annotated[str | None, Field(max_length=100)] = None,
+        app: Annotated[str | None, Field(max_length=100)] = None,
+        consequence: Annotated[str | None, Field(max_length=500)] = None,
+        if_no_answer: Annotated[str | None, Field(max_length=500)] = None,
+        blocked_work: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Ask the owner through the decision deck. hard_stop is the id of a hard stop in the
+        registry's ops/DELEGATION.md (empty when none applies). action_key is `<type>:<target>`,
+        e.g. `renew-credential:github-token`. Returns status sent_back (no hard stop: take your
+        recommendation), answered (already decided: see answer), merged or card (waiting: carry
+        on with other work and read the answer with owner_requests)."""
+        fields = {
+            "action_key": action_key,
+            "recommendation": recommendation,
+            "reason": reason,
+            "hard_stop": hard_stop,
+            "reversible": reversible,
+            "question": question,
+            "link": link,
+            "expected_minutes": expected_minutes,
+            "device": device,
+            "app": app,
+            "consequence": consequence,
+            "if_no_answer": if_no_answer,
+            "blocked_work": blocked_work or [],
+        }
+        request = {name: value for name, value in fields.items() if value is not None}
+        try:
+            return await owner.ask(db, settings, request, settings.now())
+        except WallError as err:
+            raise ToolError(str(err)) from err
+
+    @mcp.tool(annotations=WRITE)
+    async def withdraw_owner_request(action_key: str) -> dict[str, Any]:
+        """The question was settled elsewhere: close its card on the decision deck."""
+        try:
+            return await owner.withdraw(db, settings, action_key, settings.now())
+        except WallError as err:
+            raise ToolError(str(err)) from err
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def owner_requests(status: str | None = None) -> list[dict[str, Any]]:
+        """Requests made with ask_owner and their answers, newest first. status: pending,
+        sent_back, approve, decline, reply or withdrawn."""
+        return await owner.requests(db, status)
+
     @mcp.tool(annotations=READ_ONLY)
     async def walls_review(
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
@@ -320,18 +380,17 @@ def http_app(server: MCPServer, settings: Settings, check: tokens.Check | None =
     return BearerAuth(app, check) if check else app
 
 
-async def tick_loop(db: Database, ai: AI, settings: Settings, http: httpx.AsyncClient) -> None:
-    """Places reports queued while embeddings were down, and sends the weekly digest when due."""
+async def tick_loop(db: Database, ai: AI, settings: Settings) -> None:
+    """Places reports queued while embeddings were down, and refreshes remedies when due."""
     while True:
         try:
             now = settings.now()
             placed = await store.sweep(db, ai, settings, now)
             if placed:
                 logger.info("placed %d queued reports", placed)
-            if settings.digest_enabled:
-                week = await digest.run_if_due(db, ai, settings, http, now)
-                if week:
-                    logger.info("sent digest for %s", week)
+            week = await digest.run_if_due(db, ai, settings, now)
+            if week:
+                logger.info("refreshed remedies for %s", week)
         except Exception:
             logger.exception("background tick failed")
         await asyncio.sleep(TICK_SECONDS)
@@ -364,22 +423,17 @@ async def prepare(db: Database, settings: Settings) -> tokens.Check | None:
 
 def serve(settings: Settings) -> None:
     settings.require("database_url", "llm_url")
-    settings.check_digest()
-    if not settings.digest_enabled:
-        logger.info("no digest webhook_url set: the weekly digest is off")
     db = Database(settings.database_url)
     check = asyncio.run(prepare(db, settings))
     ai = AI(settings.llm_url, settings.llm_key, settings.embedding_model, settings.remedy_model)
 
     @asynccontextmanager
     async def lifespan(_: MCPServer) -> AsyncGenerator[None]:
-        http = httpx.AsyncClient()
-        task = asyncio.create_task(tick_loop(db, ai, settings, http))
+        task = asyncio.create_task(tick_loop(db, ai, settings))
         try:
             yield
         finally:
             task.cancel()
-            await http.aclose()
             await ai.aclose()
 
     app = http_app(build_server(db, ai, settings, lifespan=lifespan), settings, check)

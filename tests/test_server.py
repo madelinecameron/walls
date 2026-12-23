@@ -25,6 +25,9 @@ async def test_tools_are_the_ones_the_instructions_name(server):
         "wall_keep_separate",
         "mistake_report",
         "mistakes_top",
+        "ask_owner",
+        "withdraw_owner_request",
+        "owner_requests",
     }
     for name in names:
         assert name in INSTRUCTIONS or name in {"walls_top", "walls_review", "mistakes_top"}

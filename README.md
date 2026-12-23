@@ -23,7 +23,8 @@ looks something like:
 Each suggested fix also states its risk. Once you've made a fix, tell the agent, for example
 "wall 3 is fixed: I allowed Actions for collaborators", and it calls `wall_resolve`.
 
-The optional weekly digest sends the same list to a webhook every Monday morning.
+`walls digest-preview` prints the same list. Walls never contacts the owner itself: `ask_owner` sends a
+request to the decision deck (see [Asking the owner](#asking-the-owner)).
 
 ## Quick start
 
@@ -168,14 +169,13 @@ You need Postgres with [pgvector](https://github.com/pgvector/pgvector). For an 
 | `[llm] remedy_model` | `WALLS_REMEDY_MODEL` | `gpt-4.1-mini` |
 | `[matching] match_threshold` | `WALLS_MATCH_THRESHOLD` | `0.72` |
 | `[matching] review_threshold` | `WALLS_REVIEW_THRESHOLD` | `0.65` |
-| `[digest] webhook_url` | `WALLS_DIGEST_WEBHOOK_URL` | none: no digest |
-| `[digest] webhook_token` | `WALLS_DIGEST_WEBHOOK_TOKEN` | none |
-| `[digest] to` | `WALLS_DIGEST_TO` | none |
 | `[digest] timezone` | `WALLS_TIMEZONE` | `UTC` |
 | `[digest] top` | `WALLS_DIGEST_TOP` | `5` |
 | `[digest] window_days` | `WALLS_WINDOW_DAYS` | `30` |
 | `[digest] remedy_min_occurrences` | `WALLS_REMEDY_MIN_OCCURRENCES` | `3` |
 | `[digest] remedy_limit` | `WALLS_REMEDY_LIMIT` | `10` |
+| `[owner] intake_command` | `WALLS_OWNER_INTAKE_COMMAND` | `python3 ~/.hermes/scripts/decision_intake.py` |
+| `[owner] hook_script` | `WALLS_OWNER_HOOK_SCRIPT` | none: requests carry no hooks |
 
 ## Metrics
 
@@ -234,30 +234,25 @@ alike: "approve the pull request" on GitHub and "approve the merge request" on G
 - A merged wall still matches, and its reports go to the wall it was merged into.
 - Matching compares against every wall under one lock: fine for thousands of walls, not millions.
 
-## Weekly digest
+## Asking the owner
 
-The digest is off by default. With `webhook_url` set, the server sends this week's top walls as a
-JSON POST every Monday from 07:00 in `timezone`:
+An agent that needs a decision or an action only the owner can take calls `ask_owner`. Walls
+passes the request to hermes-scripts' decision deck intake with `source=walls`, and the call
+returns at once so the agent can carry on:
 
-```json
-{
-  "type": "DIGEST",
-  "to": ["you@example.com"],
-  "body": {
-    "subject": "Walls: 4 open, 1 new, 9 reports this week",
-    "period": "since 2026-11-16",
-    "needs_you": ["#3 5x [credential] vault: Rotate the Vault token -> permission, small: ..."],
-    "handled": ["1 walls resolved this week."],
-    "heads_up": ["2 possible duplicates to review: ask for walls_review."]
-  }
-}
-```
+- `sent_back`: the `hard_stop` is empty or not a stop in `ops/DELEGATION.md`, or the action is
+  reversible. The agent takes its own recommendation; no card is made.
+- `answered`: the owner already decided the same action.
+- `merged` or `card`: a card for the `action_key` is on the deck. Read the answer later with
+  `owner_requests`.
 
-`to` appears only when set; `handled`, `heads_up` and `mistakes` (the week's top five agent
-mistakes) only when they have lines. With
-`webhook_token` set, the request carries `Authorization: Bearer <webhook_token>`. Any 2xx
-response counts as sent, and a failed send is retried, so each week goes out once.
-`walls digest-preview` prints this week's digest without sending it.
+`withdraw_owner_request` closes the card when the question is settled elsewhere. With
+`hook_script` set, each request carries a verify and a resume hook that call
+`walls owner-verify <action_key>` and `walls owner-resume <action_key>`; the script is a
+one-line wrapper in the hermes-scripts directory. The code is `src/walls/owner.py`.
+
+The weekly remedy refresh runs on Mondays from 07:00 in `timezone`; `walls digest-preview` prints
+the digest, which nothing sends.
 
 ## Develop
 

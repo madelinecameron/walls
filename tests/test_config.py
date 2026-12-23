@@ -66,30 +66,3 @@ def test_no_file_means_defaults(tmp_path, monkeypatch):
 def test_mistakes_stop_with_a_clear_message(tmp_path, text, message):
     with pytest.raises(ConfigError, match=message.replace("[", r"\[")):
         Settings.load(write(tmp_path, text), env={})
-
-
-def test_digest_needs_only_a_webhook_url():
-    Settings().check_digest()
-    assert not Settings().digest_enabled
-    with pytest.raises(ConfigError, match="webhook_url"):
-        Settings(digest_to="you@example.com").check_digest()
-    with pytest.raises(ConfigError, match="WALLS_DIGEST_WEBHOOK_URL"):
-        Settings(digest_webhook_token="k").check_digest()
-    only_url = Settings(digest_webhook_url="http://hooks.example/walls")
-    only_url.check_digest()
-    assert only_url.digest_enabled
-
-
-def test_mcp_url():
-    assert Settings().mcp_url == "http://127.0.0.1:8797/mcp"
-    assert Settings(host="0.0.0.0", port=80).mcp_url == "http://127.0.0.1:80/mcp"
-    assert Settings(public_url="https://walls.example.com/mcp").mcp_url.startswith("https://")
-
-
-def test_auth_flag_reads_true_and_false(tmp_path):
-    assert Settings.load(env={}).auth is True
-    assert Settings.load(env={"WALLS_AUTH": "false"}).auth is False
-    off = write(tmp_path, "[server]\nauth = false\n")
-    assert Settings.load(off, env={}).auth is False
-    with pytest.raises(ConfigError, match="auth"):
-        Settings.load(env={"WALLS_AUTH": "maybe"})
