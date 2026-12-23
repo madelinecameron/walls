@@ -89,9 +89,9 @@ server refreshes remedies, once per week. Nothing is sent.
 ### Owner requests (`src/walls/owner.py`)
 
 `ask_owner` submits a request to the decision deck intake (`decision_intake.py` in hermes-scripts)
-with `source=walls` and records the response in `owner_requests`. `owner-verify` and `owner-resume`
-are the hooks the deck runs after an answer; `withdraw_owner_request` closes a card settled
-elsewhere.
+with `source=walls` and records the response in `owner_requests`. `owner-verify` is the check the deck runs after a tap, passing while the request is
+still pending; `owner-resume` records the `DECISION_*` answer once the owner has answered.
+`withdraw_owner_request` closes a card settled elsewhere.
 
 ### CLI (`src/walls/cli.py`)
 

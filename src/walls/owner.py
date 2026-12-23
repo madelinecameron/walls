@@ -79,9 +79,13 @@ async def ask(
     try:
         out = await asyncio.to_thread(run, _intake(settings, "submit"), json.dumps(req))
         response = json.loads(out)
-    except Exception:
+    except OwnerError:
+        # the intake said it failed, so no card exists; a timeout or bad reply may have made one,
+        # and keeps the row for the hooks
         async with db.connect() as conn:
-            await conn.execute("DELETE FROM owner_requests WHERE id = %s", (row_id,))
+            await conn.execute(
+                "DELETE FROM owner_requests WHERE id = %s AND status = 'pending'", (row_id,)
+            )
         raise
     status = WAITING
     if response["status"] == "sent_back":

@@ -51,24 +51,28 @@ def request(**overrides):
     }
 
 
-async def test_no_hard_stop_is_sent_back_and_opens_no_card(db, ai, settings):
+async def test_no_hard_stop_is_sent_back_and_the_work_completes_with_no_card(db, ai, settings):
     intake = FakeIntake()
 
-    response = await owner.ask(
-        db, settings, request(hard_stop="", action_key="restart:app"), NOW, intake
-    )
+    async def work() -> str:
+        """Asks, and on a send-back takes its own recommendation and finishes the job."""
+        response = await owner.ask(
+            db, settings, request(hard_stop="", action_key="restart:app"), NOW, intake
+        )
+        assert response["status"] == "sent_back"
+        await store.report_wall(db, ai, settings, vault(), NOW)
+        return "done"
 
-    assert response["status"] == "sent_back"
+    assert await asyncio.wait_for(work(), 5) == "done"
+
     assert intake.cards == {}
     [row] = await owner.requests(db)
     assert row["status"] == "sent_back"
     assert "Take your own recommendation: Rotate it" in row["answer"]
     assert "no hard stop" in row["why"]
-
-    # the work carries on with its own recommendation and completes, with no card
-    wall = await store.report_wall(db, ai, settings, vault(), NOW)
-    assert wall["wall_id"]
-    assert intake.cards == {}
+    async with db.connect() as conn:
+        cur = await conn.execute("SELECT count(*) AS n FROM walls")
+        assert (await cur.fetchone())["n"] == 1
 
 
 async def test_a_match_with_another_sources_card_attaches_to_it(db, settings):
@@ -205,3 +209,20 @@ async def test_owner_answers_are_scrubbed(db, settings):
 
     [row] = await owner.requests(db)
     assert secret not in row["answer"]
+
+
+async def test_a_failed_submit_leaves_no_request_but_an_uncertain_one_stays(db, settings):
+    def failed(command, stdin=None):
+        raise owner.OwnerError("the intake failed: boom")
+
+    def garbled(command, stdin=None):
+        return "not json"
+
+    with pytest.raises(owner.OwnerError):
+        await owner.ask(db, settings, request(), NOW, failed)
+    assert await owner.requests(db) == []
+
+    with pytest.raises(ValueError):
+        await owner.ask(db, settings, request(), NOW, garbled)
+    [row] = await owner.requests(db)
+    assert row["status"] == "pending"
