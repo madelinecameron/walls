@@ -36,6 +36,10 @@ FILE_KEYS: dict[str, tuple[str, str]] = {
 }
 
 
+# Digest webhook settings from before owner requests moved to the decision deck; still accepted.
+RETIRED = {("digest", "webhook_url"), ("digest", "webhook_token"), ("digest", "to")}
+
+
 class ConfigError(SystemExit):
     pass
 
@@ -123,6 +127,8 @@ def _read_file(path: Path) -> dict[str, Any]:
         entries = value.items() if isinstance(value, dict) else [(key, value)]
         section = key if isinstance(value, dict) else ""
         for sub, item in entries:
+            if (section, sub) in RETIRED:
+                continue
             name = by_place.get((section, sub))
             if name is None:
                 where = f"[{section}] {sub}" if section else sub

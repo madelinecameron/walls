@@ -15,6 +15,7 @@ from typing import Any
 from .config import Settings
 from .db import Database
 from .errors import WallError
+from .scrub import scrub
 
 SOURCE = "walls"
 WAITING = "pending"
@@ -49,26 +50,12 @@ def _hooks(settings: Settings, action_key: str) -> dict[str, list[str]]:
     }
 
 
-async def _insert(
-    db: Database, req: dict[str, Any], status: str, now: datetime, response: dict[str, Any]
-) -> None:
-    done = status != WAITING
-    async with db.connect() as conn:
-        await conn.execute(
-            """INSERT INTO owner_requests
-                 (action_key, hard_stop, status, decision_id, request, answer, why, resolved_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-            (
-                req["action_key"],
-                req.get("hard_stop", ""),
-                status,
-                response.get("decision_id"),
-                json.dumps(req),
-                response.get("answer"),
-                response.get("why"),
-                now if done else None,
-            ),
-        )
+def _scrubbed(value: Any) -> Any:
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, list):
+        return [_scrubbed(item) for item in value]
+    return value
 
 
 async def ask(
@@ -76,28 +63,67 @@ async def ask(
 ) -> dict[str, Any]:
     """Submit a request to the intake and record what came back. A `sent_back` or `answered`
     response carries the answer now; `card` and `merged` mean a card is open and the answer comes
-    to the resume hook. Either way this returns at once."""
-    req = {**request, "source": SOURCE, **_hooks(settings, request["action_key"])}
-    out = await asyncio.to_thread(run, _intake(settings, "submit"), json.dumps(req))
-    response = json.loads(out)
+    to the resume hook. Either way this returns at once. The request is saved as pending before it
+    is submitted, so an answer that lands at once still finds it."""
+    if not settings.owner_hook_script:
+        raise OwnerError("set [owner] hook_script: without it an answer cannot reach this request")
+    req = {k: _scrubbed(v) for k, v in request.items()}
+    req = {**req, "source": SOURCE, **_hooks(settings, req["action_key"])}
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            "INSERT INTO owner_requests (action_key, hard_stop, status, request)"
+            " VALUES (%s, %s, %s, %s) RETURNING id",
+            (req["action_key"], req.get("hard_stop", ""), WAITING, json.dumps(req)),
+        )
+        row_id = (await cur.fetchone())["id"]
+    try:
+        out = await asyncio.to_thread(run, _intake(settings, "submit"), json.dumps(req))
+        response = json.loads(out)
+    except Exception:
+        async with db.connect() as conn:
+            await conn.execute("DELETE FROM owner_requests WHERE id = %s", (row_id,))
+        raise
     status = WAITING
     if response["status"] == "sent_back":
         status = "sent_back"
     elif response["status"] == "answered":
         status = response["answer"] if response["answer"] in ("approve", "decline") else "reply"
-    await _insert(db, req, status, now, response)
-    return response
+    async with db.connect() as conn:
+        # an answer already recorded by a hook is not overwritten
+        await conn.execute(
+            """UPDATE owner_requests SET status = %s, decision_id = %s, answer = %s, why = %s,
+                      resolved_at = CASE WHEN %s = 'pending' THEN NULL ELSE %s END
+               WHERE id = %s AND status = 'pending'""",
+            (
+                status,
+                response.get("decision_id"),
+                _scrubbed(response.get("answer")),
+                _scrubbed(response.get("why")),
+                status,
+                now,
+                row_id,
+            ),
+        )
+    return {**response, "answer": _scrubbed(response.get("answer"))}
 
 
-async def resolve(db: Database, action_key: str, answer: str, text: str, now: datetime) -> int:
+async def resolve(
+    db: Database,
+    action_key: str,
+    answer: str,
+    text: str,
+    now: datetime,
+    decision_id: int | None = None,
+) -> int:
     """Record the owner's answer (approve, decline, reply or withdrawn) on the pending requests
     for action_key. This is the resume hook: the work that was waiting reads it with
     `owner_requests`."""
     async with db.connect() as conn:
         cur = await conn.execute(
             """UPDATE owner_requests SET status = %s, answer = %s, resolved_at = %s
-               WHERE action_key = %s AND status = %s""",
-            (answer, text or answer, now, action_key, WAITING),
+               WHERE action_key = %s AND status = %s
+                 AND (%s::bigint IS NULL OR decision_id IS NULL OR decision_id = %s)""",
+            (answer, scrub(text) or answer, now, action_key, WAITING, decision_id, decision_id),
         )
         return cur.rowcount
 
@@ -116,10 +142,15 @@ async def verify(db: Database, action_key: str) -> bool:
 async def withdraw(
     db: Database, settings: Settings, action_key: str, now: datetime, run: Any = _run
 ) -> dict[str, Any]:
-    """The question was settled elsewhere: close its card at the intake, and here too."""
+    """The question was settled elsewhere: close its card at the intake, and here too. Only a
+    question Walls asked can be withdrawn."""
+    if not await verify(db, action_key):
+        raise OwnerError(f"no pending Walls request for {action_key}")
     out = await asyncio.to_thread(run, _intake(settings, "withdraw", action_key), None)
-    await resolve(db, action_key, "withdrawn", "", now)
-    return json.loads(out)
+    response = json.loads(out)
+    if response["status"] in ("withdrawn", "none"):
+        await resolve(db, action_key, "withdrawn", "", now)
+    return response
 
 
 async def requests(db: Database, status: str | None = None) -> list[dict[str, Any]]:

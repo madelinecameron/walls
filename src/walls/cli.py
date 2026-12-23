@@ -73,7 +73,12 @@ def _owner_hook(args: argparse.Namespace, settings: Settings) -> None:
         return
     answer = os.environ.get("DECISION_ANSWER", "reply")
     text = os.environ.get("DECISION_TEXT", "")
-    asyncio.run(owner.resolve(db, args.action_key, answer, text, settings.now()))
+    decision = os.environ.get("DECISION_ID")
+    asyncio.run(
+        owner.resolve(
+            db, args.action_key, answer, text, settings.now(), int(decision) if decision else None
+        )
+    )
 
 
 def _aware_time(text: str) -> datetime:

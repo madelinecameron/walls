@@ -175,7 +175,7 @@ You need Postgres with [pgvector](https://github.com/pgvector/pgvector). For an 
 | `[digest] remedy_min_occurrences` | `WALLS_REMEDY_MIN_OCCURRENCES` | `3` |
 | `[digest] remedy_limit` | `WALLS_REMEDY_LIMIT` | `10` |
 | `[owner] intake_command` | `WALLS_OWNER_INTAKE_COMMAND` | `python3 ~/.hermes/scripts/decision_intake.py` |
-| `[owner] hook_script` | `WALLS_OWNER_HOOK_SCRIPT` | none: requests carry no hooks |
+| `[owner] hook_script` | `WALLS_OWNER_HOOK_SCRIPT` | none: `ask_owner` refuses until it is set |
 
 ## Metrics
 
@@ -246,10 +246,10 @@ returns at once so the agent can carry on:
 - `merged` or `card`: a card for the `action_key` is on the deck. Read the answer later with
   `owner_requests`.
 
-`withdraw_owner_request` closes the card when the question is settled elsewhere. With
-`hook_script` set, each request carries a verify and a resume hook that call
-`walls owner-verify <action_key>` and `walls owner-resume <action_key>`; the script is a
-one-line wrapper in the hermes-scripts directory. The code is `src/walls/owner.py`.
+`withdraw_owner_request` closes the card when the question is settled elsewhere. Set
+`hook_script`: each request carries a verify and a resume hook that call
+`walls owner-verify <action_key>` and `walls owner-resume <action_key>`, so the answer reaches
+the request. The script is a one-line wrapper in the hermes-scripts directory. The code is `src/walls/owner.py`.
 
 The weekly remedy refresh runs on Mondays from 07:00 in `timezone`; `walls digest-preview` prints
 the digest, which nothing sends.

@@ -66,3 +66,8 @@ def test_no_file_means_defaults(tmp_path, monkeypatch):
 def test_mistakes_stop_with_a_clear_message(tmp_path, text, message):
     with pytest.raises(ConfigError, match=message.replace("[", r"\[")):
         Settings.load(write(tmp_path, text), env={})
+
+
+def test_retired_digest_webhook_settings_are_ignored(tmp_path):
+    path = write(tmp_path, "[digest]\nwebhook_url = 'http://x'\nwebhook_token = 'k'\nto = 'a@b'\n")
+    assert Settings.load(path, env={}).timezone == "UTC"
