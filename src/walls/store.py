@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from .ai import AI, AIError
 from .config import Settings
 from .db import Connection, Database
+from .errors import WallError
 from .scrub import scrub
 
 logger = logging.getLogger(__name__)
@@ -20,10 +21,6 @@ JUDGMENT = "human_judgment"
 REPEAT_WINDOW = timedelta(hours=6)
 SWEEP_BATCH = 50
 LOCK = "SELECT pg_advisory_xact_lock(hashtext('walls.place'))"
-
-
-class WallError(Exception):
-    """A request that cannot be done, in words the calling agent can act on."""
 
 
 @dataclass(frozen=True)

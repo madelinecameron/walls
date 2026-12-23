@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 import re
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -14,6 +16,9 @@ import pytest
 from walls.ai import AI
 from walls.config import Settings
 from walls.db import Database, migrate
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "deploy"))
+import fetch_redactor
 
 NOW = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
 DIM = 1536
@@ -91,3 +96,11 @@ async def db(database_url: str) -> Database:
     database = Database(database_url)
     await migrate(database)
     return database
+
+
+@pytest.fixture(scope="session", autouse=True)
+def redactor(tmp_path_factory) -> str:
+    """The real shared redactor, downloaded and checked by deploy/fetch_redactor.py."""
+    path = str(fetch_redactor.fetch(tmp_path_factory.mktemp("redactor")))
+    os.environ["WALLS_REDACTOR"] = path
+    return path

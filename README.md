@@ -208,8 +208,10 @@ explains the numbers and their limits.
   on localhost or a private network.
 - If agents connect by host name, such as `walls.example.com`, add it to `allowed_hosts`. The
   check guards against DNS rebinding. `"*"` turns it off.
-- The server removes text that looks like a credential, such as API keys, tokens, passwords in
-  URLs and private keys, before it stores a report or sends it for embedding.
+- The server hides credentials, such as API keys, tokens, passwords in URLs and private keys,
+  before it stores a report or sends it for embedding. It uses the `workplace-protocols`
+  command (set `WALLS_REDACTOR` to its path if it is not on `PATH`; the Docker image has it).
+  If the check does not answer, the report is not stored and the agent is asked to try again.
 - The scrubbed report text goes to your model API for embedding, and the top walls go to it for
   suggested fixes. Nothing else leaves the server.
 
@@ -269,6 +271,8 @@ uv run ruff check . && uv run ruff format --check .
 ```
 
 The tests drop and recreate the `public` schema, so point them at a throwaway database.
+They also download the shared redactor with `deploy/fetch_redactor.py`, so they need network
+access to GitHub.
 
 ## License
 

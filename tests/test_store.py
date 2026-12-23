@@ -199,7 +199,7 @@ async def test_embedding_outage_queues_the_report_and_the_sweep_places_it(
 
 
 async def test_secrets_never_reach_the_provider_or_the_database(db, ai, settings, litellm):
-    token = "ghp_abcdefghijklmnopqrstuvwxyz012345"
+    token = "ghp_" + "tR6" * 12
     await store.report_wall(
         db,
         ai,

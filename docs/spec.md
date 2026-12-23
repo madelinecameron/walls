@@ -48,8 +48,11 @@ pgvector, and talks to any OpenAI-compatible API for embeddings and suggested fi
 
 ### Reporting and matching
 
-1. `src/walls/scrub.py` removes text that looks like a credential before a report is stored or
-   sent for embedding.
+1. `src/walls/scrub.py` hides credentials before a report is stored or sent for embedding. It
+   asks the shared redactor (`workplace-protocols redact --jsonl`, a long-running process), then
+   hides Mailbox keys (`mbx_`). If the redactor is missing or does not answer within 2 seconds,
+   the report is not stored and the tool call fails with "The report was not stored: the secret
+   check did not answer. Try again."
 2. The server embeds `system: action_needed` (1536 dimensions, `text-embedding-3-small` by
    default) and compares it to every wall by cosine similarity:
    - same system, at or above `match_threshold` (0.72): another occurrence of that wall;
