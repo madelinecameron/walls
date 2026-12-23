@@ -155,6 +155,24 @@ async def test_report_of_a_resolved_wall_reopens_it(db, ai, settings):
     assert row["status"] == "open" and row["reopened_count"] == 1
 
 
+async def test_progress_survives_new_reports_and_ends_with_the_fix(db, ai, settings):
+    wall_id = (await store.report_wall(db, ai, settings, vault(), NOW))["wall_id"]
+    link = "https://github.com/o/r/issues/1"
+    async with db.connect() as conn:
+        await store.set_progress(conn, wall_id, "fix-in-progress", link)
+    await store.report_wall(db, ai, settings, vault(), NOW)
+    async with db.connect() as conn:
+        (top,) = await store.top_walls(conn, NOW)
+        assert (top["progress"], top["work_ref"]) == ("fix-in-progress", link)
+        await store.resolve_wall(conn, wall_id, "Added a renewal timer", NOW)
+        with pytest.raises(store.WallError, match="resolved"):
+            await store.set_progress(conn, wall_id, "fix-in-progress", link)
+    await store.report_wall(db, ai, settings, vault(), NOW)
+    async with db.connect() as conn:
+        (top,) = await store.top_walls(conn, NOW)
+    assert (top["progress"], top["work_ref"]) == (None, link)
+
+
 async def test_same_session_repeat_is_not_counted_until_the_window_passes(db, ai, settings):
     report = vault(session_id="s1")
     await store.report_wall(db, ai, settings, report, NOW)

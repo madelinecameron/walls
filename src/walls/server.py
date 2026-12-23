@@ -89,7 +89,8 @@ sent_back, take your recommendation. If the question gets settled elsewhere, cal
 withdraw_owner_request.
 
 Use wall_merge, wall_keep_separate and wall_resolve only when the human asks you to, or when you
-have just built the fix they asked for.
+have just built the fix they asked for. wall_progress is for the job that starts a fix: it links the
+wall to the work.
 """
 
 
@@ -243,6 +244,16 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
     ) -> dict[str, Any]:
         """Mark a wall fixed and say what fixed it. If it is reported again it reopens."""
         return await _guarded(store.resolve_wall, wall_id, resolution, settings.now())
+
+    @mcp.tool(annotations=WRITE)
+    async def wall_progress(
+        wall_id: WallId,
+        state: Literal["fix-in-progress"],
+        work_ref: Annotated[str, Field(min_length=3, max_length=500)],
+    ) -> dict[str, Any]:
+        """Record that a wall is being fixed, with a link to the work. The wall stays open, and
+        walls_top returns its progress and work_ref."""
+        return await _guarded(store.set_progress, wall_id, state, work_ref)
 
     @mcp.tool(annotations=WRITE)
     async def ask_owner(

@@ -92,6 +92,7 @@ The server exposes eight tools:
 | `mistake_report` | Log a time an agent gave wrong information or was corrected, with its cause and source |
 | `mistakes_top` | Mistakes ranked by occurrences, with cause, source, correction and fix |
 | `wall_resolve` | Marks a wall fixed |
+| `wall_progress` | Marks a wall as being fixed, with a link to the work |
 | `walls_review` | Review walls that may be duplicates |
 | `wall_merge` | Merge a duplicate into another wall |
 | `wall_keep_separate` | Settle a review pair as two different walls. |

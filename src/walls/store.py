@@ -258,7 +258,7 @@ async def top_walls(
     cur = await conn.execute(
         """
         SELECT w.id, w.action_needed, w.system, w.blocker_type, w.status, w.resolution,
-               w.reopened_count, w.remedy, w.remedy_count,
+               w.reopened_count, w.remedy, w.remedy_count, w.progress, w.work_ref,
                count(*) FILTER (WHERE o.created_at >= %(since)s) AS recent,
                count(*) AS total,
                min(o.created_at) AS first_seen,
@@ -318,11 +318,23 @@ async def resolve_wall(conn: Connection, wall_id: int, resolution: str, now: dat
     await _live_wall(conn, wall_id)
     await conn.execute(
         """
-        UPDATE walls SET status = 'resolved', resolution = %s, resolved_at = %s WHERE id = %s
+        UPDATE walls SET status = 'resolved', resolution = %s, resolved_at = %s, progress = NULL
+         WHERE id = %s
         """,
         (scrub(resolution.strip()), now, wall_id),
     )
     return {"wall_id": wall_id, "status": "resolved"}
+
+
+async def set_progress(conn: Connection, wall_id: int, state: str, work_ref: str) -> dict:
+    wall = await _live_wall(conn, wall_id)
+    if wall["status"] != "open":
+        raise WallError(f"wall #{wall_id} is resolved")
+    await conn.execute(
+        "UPDATE walls SET progress = %s, work_ref = %s WHERE id = %s",
+        (state, scrub(work_ref.strip()), wall_id),
+    )
+    return {"wall_id": wall_id, "progress": state}
 
 
 async def pending_reviews(conn: Connection, limit: int = 20) -> list[dict[str, Any]]:
