@@ -19,7 +19,8 @@ from . import digest, metrics, store, tokens
 from .ai import AI
 from .config import Settings
 from .db import Database, migrate
-from .store import MistakeReport, Report, WallError
+from .errors import WallError
+from .store import MistakeReport, Report
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +149,10 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
             machine=machine,
             session_id=session_id,
         )
-        return await store.report_wall(db, ai, settings, report, settings.now())
+        try:
+            return await store.report_wall(db, ai, settings, report, settings.now())
+        except WallError as err:
+            raise ToolError(str(err)) from err
 
     @mcp.tool(annotations=READ_ONLY)
     async def walls_top(
@@ -212,7 +216,10 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
             client=client,
             machine=machine,
         )
-        return await store.report_mistake(db, ai, settings, report, settings.now())
+        try:
+            return await store.report_mistake(db, ai, settings, report, settings.now())
+        except WallError as err:
+            raise ToolError(str(err)) from err
 
     @mcp.tool(annotations=READ_ONLY)
     async def mistakes_top(

@@ -88,7 +88,7 @@ async def test_mistakes_do_not_touch_walls(db, ai, settings):
 
 
 async def test_credentials_are_scrubbed(db, ai, settings, litellm):
-    secret = "ghp_" + "a" * 30
+    secret = "ghp_" + "kM4" * 12
     await report_mistake(
         db,
         ai,
@@ -146,7 +146,7 @@ async def test_correction_recorded_before_the_window_is_still_shown(db, ai, sett
 
 
 async def test_cause_filter_uses_each_report_and_repo_is_scrubbed(db, ai, settings):
-    secret = "ghp_" + "b" * 30
+    secret = "ghp_" + "bN5" * 12
     await report_mistake(db, ai, settings, mistake(cause="unknown"), NOW)
     await report_mistake(
         db, ai, settings, mistake(cause="wrong_docs", repo=f"https://{secret}@h/r"), NOW
@@ -192,3 +192,10 @@ async def test_cause_filter_details_and_mistake_only_digest(db, ai, settings):
     assert row["evidence"] == "new"
     body = digest.compose(await digest.collect(db, settings, NOW))
     assert not any("No reports" in line for line in body.get("heads_up", []))
+
+
+async def test_commit_hash_and_digest_in_a_mistake_are_stored_unchanged(db, ai, settings):
+    text = f"Pinned {'9542d5f0123456789abcdef0123456789abcdef0'} and sha256:{'ab12' * 16}"
+    await report_mistake(db, ai, settings, mistake(what_happened=text), NOW)
+    [row] = await top(db)
+    assert row["what_happened"] == text
