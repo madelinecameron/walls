@@ -104,7 +104,10 @@ async def ask(
                 row_id,
             ),
         )
-    return {**response, "answer": _scrubbed(response.get("answer"))}
+    return {
+        **response,
+        **({"answer": _scrubbed(response["answer"])} if "answer" in response else {}),
+    }
 
 
 async def resolve(
