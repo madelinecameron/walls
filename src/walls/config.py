@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 CONFIG_ENV = "WALLS_CONFIG"
@@ -33,6 +33,8 @@ FILE_KEYS: dict[str, tuple[str, str]] = {
     "remedy_limit": ("digest", "remedy_limit"),
     "owner_intake_command": ("owner", "intake_command"),
     "owner_hook_script": ("owner", "hook_script"),
+    "owner_intake": ("owner", "intake"),
+    "deck_token": ("owner", "deck_token"),
 }
 
 
@@ -68,6 +70,10 @@ class Settings:
     owner_intake_command: str = "python3 ~/.hermes/scripts/decision_intake.py"
     # A script in that directory that runs `walls owner-verify|owner-resume <action_key>`.
     owner_hook_script: str = ""
+    # `command` runs the intake here; `queue` saves requests for Hermes to collect over HTTP.
+    owner_intake: Literal["command", "queue"] = "command"
+    # The bearer token of the /owner/* routes. Without it they answer 404.
+    deck_token: str = ""
 
     def __post_init__(self) -> None:
         try:
@@ -157,6 +163,8 @@ def _coerce(name: str, value: Any, kind: Any) -> Any:
             return float(value)
         if not isinstance(value, str):
             raise TypeError("expected a string")
+        if name == "owner_intake" and value not in ("command", "queue"):
+            raise ValueError("expected command or queue")
         return value
     except (TypeError, ValueError) as err:
         raise ConfigError(f"bad value for {_file_name(name)}: {value!r} ({err})") from err

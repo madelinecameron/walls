@@ -3,6 +3,7 @@ import asyncio
 import json
 from dataclasses import replace
 
+import httpx
 import pytest
 
 from tests.conftest import NOW
@@ -226,3 +227,170 @@ async def test_a_failed_submit_leaves_no_request_but_an_uncertain_one_stays(db, 
         await owner.ask(db, settings, request(), NOW, garbled)
     [row] = await owner.requests(db)
     assert row["status"] == "pending"
+
+
+# queue mode: Hermes collects requests over HTTP
+
+DECK = "[hidden: deck token]"
+AGENT = "[hidden: agent token]"
+
+
+@pytest.fixture
+def queue(settings):
+    return replace(settings, owner_intake="queue", owner_hook_script="", deck_token=DECK)
+
+
+@pytest.fixture
+async def deck(db, ai, queue):
+    from tests.test_transport import start
+
+    server, task, address = await start(db, ai, replace(queue, auth_token=AGENT))
+    yield address
+    server.should_exit = True
+    await task
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def test_queue_ask_returns_queued_runs_no_command_and_fills_the_outbox(db, queue):
+    def never(command, stdin=None):
+        raise AssertionError("ran a command")
+
+    assert await owner.ask(db, queue, request(), NOW, never) == {"status": "queued"}
+
+    [item] = await owner.outbox(db)
+    assert item["kind"] == "request"
+    assert item["request"]["action_key"] == KEY
+    assert item["request"]["source"] == "walls"
+
+
+async def test_a_second_ask_for_a_pending_action_key_merges(db, queue):
+    await owner.ask(db, queue, request(), NOW)
+
+    assert (await owner.ask(db, queue, request(), NOW))["status"] == "merged"
+    assert len(await owner.requests(db)) == 1
+
+
+async def test_queue_withdraw_leaves_a_withdrawal_for_hermes(db, queue):
+    await owner.ask(db, queue, request(), NOW)
+    [item] = await owner.outbox(db)
+    await owner.record(db, item["id"], {"status": "card", "decision_id": 7}, NOW)
+    assert await owner.outbox(db) == []
+
+    await owner.withdraw(db, queue, KEY, NOW)
+
+    [row] = await owner.requests(db)
+    assert row["status"] == "withdrawn"
+    [out] = await owner.outbox(db)
+    assert out["kind"] == "withdraw"
+
+
+async def test_http_confirm_removes_a_row_from_the_outbox_and_twice_changes_nothing(
+    db, queue, deck
+):
+    await owner.ask(db, queue, request(), NOW)
+    async with httpx.AsyncClient() as http:
+        [item] = (await http.get(f"{deck}/owner/outbox", headers=bearer(DECK))).json()
+        # an unconfirmed row stays
+        assert len((await http.get(f"{deck}/owner/outbox", headers=bearer(DECK))).json()) == 1
+        url = f"{deck}/owner/requests/{item['id']}/response"
+        body = {"status": "card", "decision_id": 7}
+        assert (await http.post(url, json=body, headers=bearer(DECK))).status_code == 200
+        await http.post(url, json=body, headers=bearer(DECK))
+        assert (await http.get(f"{deck}/owner/outbox", headers=bearer(DECK))).json() == []
+    [row] = await owner.requests(db)
+    assert (row["status"], row["decision_id"]) == ("pending", 7)
+
+
+async def test_sent_back_and_an_owner_answer_show_in_owner_requests(db, queue, deck):
+    await owner.ask(db, queue, request(hard_stop="", action_key="restart:app"), NOW)
+    await owner.ask(db, queue, request(), NOW)
+    sent, asked = await owner.outbox(db)
+    async with httpx.AsyncClient() as http:
+        await http.post(
+            f"{deck}/owner/requests/{sent['id']}/response",
+            headers=bearer(DECK),
+            json={"status": "sent_back", "answer": "Do it", "why": "no hard stop"},
+        )
+        await http.post(
+            f"{deck}/owner/requests/{asked['id']}/response",
+            headers=bearer(DECK),
+            json={"status": "card", "decision_id": 7},
+        )
+        answer = await http.post(
+            f"{deck}/owner/answers",
+            headers=bearer(DECK),
+            json={"action_key": KEY, "decision_id": 7, "answer": "approve", "text": "go"},
+        )
+    assert answer.json() == {"resolved": 1}
+    rows = {r["action_key"]: r for r in await owner.requests(db)}
+    assert rows["restart:app"]["status"] == "sent_back"
+    assert rows[KEY]["status"] == "approve"
+    assert rows[KEY]["answer"] == "go"
+
+
+async def test_the_deck_routes_refuse_the_agent_token_and_no_token(deck):
+    routes = [
+        ("GET", "/owner/outbox"),
+        ("POST", "/owner/requests/1/response"),
+        ("POST", "/owner/answers"),
+    ]
+    async with httpx.AsyncClient() as http:
+        for method, path in routes:
+            agent = await http.request(method, deck + path, json={}, headers=bearer(AGENT))
+            none = await http.request(method, deck + path, json={})
+            assert (agent.status_code, none.status_code) == (403, 401), path
+
+
+async def test_the_deck_routes_are_404_without_a_deck_token(db, ai, queue):
+    from tests.test_transport import start
+
+    server, task, address = await start(db, ai, replace(queue, deck_token="", auth_token=AGENT))
+    try:
+        async with httpx.AsyncClient() as http:
+            res = await http.get(f"{address}/owner/outbox", headers=bearer(AGENT))
+        assert res.status_code == 404
+    finally:
+        server.should_exit = True
+        await task
+
+
+async def test_confirming_a_withdrawal_leaves_the_row_withdrawn(db, queue):
+    await owner.ask(db, queue, request(), NOW)
+    [item] = await owner.outbox(db)
+    await owner.record(db, item["id"], {"status": "card", "decision_id": 7}, NOW)
+    await owner.withdraw(db, queue, KEY, NOW)
+    [out] = await owner.outbox(db)
+
+    for status in ("withdrawn", "none"):
+        await owner.record(db, out["id"], {"status": status}, NOW)
+        [row] = await owner.requests(db)
+        assert row["status"] == "withdrawn"
+    assert await owner.outbox(db) == []
+
+
+async def test_replaying_a_confirmed_response_changes_nothing(db, queue):
+    from datetime import timedelta
+
+    await owner.ask(db, queue, request(hard_stop="", action_key="restart:app"), NOW)
+    [item] = await owner.outbox(db)
+    sent_back = {"status": "sent_back", "answer": "Do it", "why": "no hard stop"}
+    await owner.record(db, item["id"], sent_back, NOW)
+    [first] = await owner.requests(db)
+
+    await owner.record(db, item["id"], sent_back, NOW + timedelta(hours=1))
+
+    assert await owner.requests(db) == [first]
+
+
+async def test_a_late_submission_response_does_not_confirm_a_withdrawal(db, queue):
+    await owner.ask(db, queue, request(), NOW)
+    [item] = await owner.outbox(db)
+    await owner.withdraw(db, queue, KEY, NOW)
+
+    await owner.record(db, item["id"], {"status": "card", "decision_id": 7}, NOW)
+
+    [out] = await owner.outbox(db)
+    assert out["kind"] == "withdraw"
