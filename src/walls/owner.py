@@ -99,39 +99,48 @@ async def ask(
                 "DELETE FROM owner_requests WHERE id = %s AND status = 'pending'", (row_id,)
             )
         raise
-    return await record(db, row_id, response, now)
+    return await record(db, row_id, response, now, fresh=True)
 
 
 async def record(
-    db: Database, row_id: int, response: dict[str, Any], now: datetime
+    db: Database, row_id: int, response: dict[str, Any], now: datetime, fresh: bool = False
 ) -> dict[str, Any]:
     """Store the intake's response on its request and confirm the row. A second call for the
-    same row changes nothing."""
+    same row changes nothing (`fresh` is for `ask`, whose command-mode row is born confirmed), and confirming a withdrawal leaves the row withdrawn."""
     status = WAITING
     if response["status"] == "sent_back":
         status = "sent_back"
     elif response["status"] == "answered":
         status = response["answer"] if response["answer"] in ("approve", "decline") else "reply"
     async with db.connect() as conn:
-        # an answer already recorded by a hook is not overwritten
-        await conn.execute(
-            """UPDATE owner_requests SET status = %s, decision_id = %s, answer = %s, why = %s,
-                      resolved_at = CASE WHEN %s = 'pending' THEN NULL ELSE %s END
-               WHERE id = %s AND status = 'pending'""",
-            (
-                status,
-                response.get("decision_id"),
-                _scrubbed(response.get("answer")),
-                _scrubbed(response.get("why")),
-                status,
-                now,
-                row_id,
-            ),
+        cur = await conn.execute(
+            "SELECT status, confirmed_at FROM owner_requests WHERE id = %s FOR UPDATE", (row_id,)
         )
-        await conn.execute(
-            "UPDATE owner_requests SET confirmed_at = %s WHERE id = %s AND confirmed_at IS NULL",
-            (now, row_id),
-        )
+        row = await cur.fetchone()
+        if row and (fresh or row["confirmed_at"] is None):
+            # a withdrawal is only confirmed; an answer already recorded by a hook is not
+            # overwritten
+            if row["status"] == WAITING:
+                await conn.execute(
+                    """UPDATE owner_requests SET status = %s, decision_id = %s, answer = %s,
+                              why = %s,
+                              resolved_at = CASE WHEN %s = 'pending' THEN NULL ELSE %s END
+                       WHERE id = %s""",
+                    (
+                        status,
+                        response.get("decision_id"),
+                        _scrubbed(response.get("answer")),
+                        _scrubbed(response.get("why")),
+                        status,
+                        now,
+                        row_id,
+                    ),
+                )
+            # a submission response that comes late does not acknowledge a withdrawal
+            if row["status"] != "withdrawn" or response["status"] in ("withdrawn", "none"):
+                await conn.execute(
+                    "UPDATE owner_requests SET confirmed_at = %s WHERE id = %s", (now, row_id)
+                )
     return {
         **response,
         **({"answer": _scrubbed(response["answer"])} if "answer" in response else {}),

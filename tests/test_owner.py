@@ -355,3 +355,42 @@ async def test_the_deck_routes_are_404_without_a_deck_token(db, ai, queue):
     finally:
         server.should_exit = True
         await task
+
+
+async def test_confirming_a_withdrawal_leaves_the_row_withdrawn(db, queue):
+    await owner.ask(db, queue, request(), NOW)
+    [item] = await owner.outbox(db)
+    await owner.record(db, item["id"], {"status": "card", "decision_id": 7}, NOW)
+    await owner.withdraw(db, queue, KEY, NOW)
+    [out] = await owner.outbox(db)
+
+    for status in ("withdrawn", "none"):
+        await owner.record(db, out["id"], {"status": status}, NOW)
+        [row] = await owner.requests(db)
+        assert row["status"] == "withdrawn"
+    assert await owner.outbox(db) == []
+
+
+async def test_replaying_a_confirmed_response_changes_nothing(db, queue):
+    from datetime import timedelta
+
+    await owner.ask(db, queue, request(hard_stop="", action_key="restart:app"), NOW)
+    [item] = await owner.outbox(db)
+    sent_back = {"status": "sent_back", "answer": "Do it", "why": "no hard stop"}
+    await owner.record(db, item["id"], sent_back, NOW)
+    [first] = await owner.requests(db)
+
+    await owner.record(db, item["id"], sent_back, NOW + timedelta(hours=1))
+
+    assert await owner.requests(db) == [first]
+
+
+async def test_a_late_submission_response_does_not_confirm_a_withdrawal(db, queue):
+    await owner.ask(db, queue, request(), NOW)
+    [item] = await owner.outbox(db)
+    await owner.withdraw(db, queue, KEY, NOW)
+
+    await owner.record(db, item["id"], {"status": "card", "decision_id": 7}, NOW)
+
+    [out] = await owner.outbox(db)
+    assert out["kind"] == "withdraw"
