@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -53,6 +54,8 @@ WallId = Annotated[int, Field(ge=1)]
 # Paths served without a bearer token. Put /metrics behind the proxy's own block
 # when the server is reachable from outside the host.
 OPEN_PATHS = {"/healthz", "/metrics"}
+# The /owner/* routes check the deck token themselves.
+OWNER_PREFIX = "/owner/"
 METRICS_INTERVAL_SECONDS = 60
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -274,8 +277,8 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
         """Ask the owner through the decision deck. hard_stop is the id of a hard stop in the
         registry's ops/DELEGATION.md (empty when none applies). action_key is `<type>:<target>`,
         e.g. `renew-credential:github-token`. Returns status sent_back (no hard stop: take your
-        recommendation), answered (already decided: see answer), merged or card (waiting: carry
-        on with other work and read the answer with owner_requests)."""
+        recommendation), answered (already decided: see answer), queued, merged or card (waiting:
+        carry on with other work and read the answer with owner_requests)."""
         fields = {
             "action_key": action_key,
             "recommendation": recommendation,
@@ -357,6 +360,52 @@ def build_server(db: Database, ai: AI, settings: Settings, lifespan: Any = None)
         body = metrics.render(data, settings.now(), METRICS_INTERVAL_SECONDS)
         return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
+    def _deck_denied(request: Request) -> Response | None:
+        """The /owner/* routes take the deck token only: the shared agent token must not be able
+        to record an answer as the owner's."""
+        if not settings.deck_token:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return JSONResponse(
+                {"error": "missing bearer token"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not hmac.compare_digest(token.encode(), settings.deck_token.encode()):
+            return JSONResponse({"error": "not the deck token"}, status_code=403)
+        return None
+
+    @mcp.custom_route("/owner/outbox", methods=["GET"])
+    async def owner_outbox(request: Request) -> Response:
+        if denied := _deck_denied(request):
+            return denied
+        return JSONResponse(await owner.outbox(db))
+
+    @mcp.custom_route("/owner/requests/{row_id:int}/response", methods=["POST"])
+    async def owner_response(request: Request) -> Response:
+        if denied := _deck_denied(request):
+            return denied
+        response = await owner.record(
+            db, request.path_params["row_id"], await request.json(), settings.now()
+        )
+        return JSONResponse(response)
+
+    @mcp.custom_route("/owner/answers", methods=["POST"])
+    async def owner_answer(request: Request) -> Response:
+        if denied := _deck_denied(request):
+            return denied
+        body = await request.json()
+        count = await owner.resolve(
+            db,
+            body["action_key"],
+            body["answer"],
+            body.get("text", ""),
+            settings.now(),
+            body.get("decision_id"),
+        )
+        return JSONResponse({"resolved": count})
+
     return mcp
 
 
@@ -369,6 +418,9 @@ class BearerAuth:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"] not in OPEN_PATHS:
+            if scope["path"].startswith(OWNER_PREFIX):
+                await self.app(scope, receive, send)
+                return
             header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
             scheme, _, token = header.partition(" ")
             if scheme.lower() != "bearer" or not token or not await self.check(token):

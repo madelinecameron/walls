@@ -93,6 +93,13 @@ with `source=walls` and records the response in `owner_requests`. `owner-verify`
 still pending; `owner-resume` records the `DECISION_*` answer once the owner has answered.
 `withdraw_owner_request` closes a card settled elsewhere.
 
+With `[owner] intake = queue`, `ask_owner` saves the row as `pending` and returns `queued`; a
+repeat for a pending `action_key` returns `merged`. Hermes reads `GET /owner/outbox` (requests and
+withdrawals with `confirmed_at` null), posts the intake's response to
+`/owner/requests/{id}/response`, which stores it and sets `confirmed_at`, and posts owner answers to
+`/owner/answers`. These routes take only the `deck_token`; the agent token gets 403 and, with no
+`deck_token` set, they answer 404.
+
 ### CLI (`src/walls/cli.py`)
 
 `serve`, `migrate`, `init`, `install {claude,codex,print}`, `rotate-token`, `digest-preview`, `owner-verify`, `owner-resume`,

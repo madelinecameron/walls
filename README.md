@@ -176,7 +176,9 @@ You need Postgres with [pgvector](https://github.com/pgvector/pgvector). For an 
 | `[digest] remedy_min_occurrences` | `WALLS_REMEDY_MIN_OCCURRENCES` | `3` |
 | `[digest] remedy_limit` | `WALLS_REMEDY_LIMIT` | `10` |
 | `[owner] intake_command` | `WALLS_OWNER_INTAKE_COMMAND` | `python3 ~/.hermes/scripts/decision_intake.py` |
-| `[owner] hook_script` | `WALLS_OWNER_HOOK_SCRIPT` | none: `ask_owner` refuses until it is set |
+| `[owner] hook_script` | `WALLS_OWNER_HOOK_SCRIPT` | none: in `command` mode `ask_owner` refuses until it is set |
+| `[owner] intake` | `WALLS_OWNER_INTAKE` | `command` (run the intake here) or `queue` (Hermes collects requests over HTTP) |
+| `[owner] deck_token` | `WALLS_DECK_TOKEN` | none: the `/owner/*` routes answer 404 |
 
 ## Metrics
 
@@ -244,6 +246,8 @@ returns at once so the agent can carry on:
 - `sent_back`: the `hard_stop` is empty or not a stop in `ops/DELEGATION.md`, or the action is
   reversible. The agent takes its own recommendation; no card is made.
 - `answered`: the owner already decided the same action.
+- `queued`: (`intake = "queue"`) the request is saved for Hermes to collect. A second request for
+  an `action_key` that is still pending returns `merged`.
 - `merged` or `card`: a card for the `action_key` is on the deck. Read the answer later with
   `owner_requests`.
 
@@ -251,6 +255,14 @@ returns at once so the agent can carry on:
 `hook_script`: each request carries a verify and a resume hook that call
 `walls owner-verify <action_key>` and `walls owner-resume <action_key>`, so the answer reaches
 the request. The script is a one-line wrapper in the hermes-scripts directory. The code is `src/walls/owner.py`.
+
+With `intake = "queue"` Walls runs no command and needs no `hook_script`. Hermes, which can reach
+Walls, collects with the `deck_token` as bearer token (the shared agent token gets 403):
+
+- `GET /owner/outbox`: requests and withdrawals not yet confirmed, oldest first, with row `id` and
+  the request JSON.
+- `POST /owner/requests/{id}/response`: the intake's response JSON; it confirms the row.
+- `POST /owner/answers`: `{action_key, decision_id, answer, text}`, the owner's answer.
 
 The weekly remedy refresh runs on Mondays from 07:00 in `timezone`; `walls digest-preview` prints
 the digest, which nothing sends.

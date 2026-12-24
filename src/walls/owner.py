@@ -65,17 +65,29 @@ async def ask(
     response carries the answer now; `card` and `merged` mean a card is open and the answer comes
     to the resume hook. Either way this returns at once. The request is saved as pending before it
     is submitted, so an answer that lands at once still finds it."""
-    if not settings.owner_hook_script:
+    queued = settings.owner_intake == "queue"
+    if not queued and not settings.owner_hook_script:
         raise OwnerError("set [owner] hook_script: without it an answer cannot reach this request")
     req = {k: _scrubbed(v) for k, v in request.items()}
     req = {**req, "source": SOURCE, **_hooks(settings, req["action_key"])}
     async with db.connect() as conn:
+        if queued:
+            cur = await conn.execute(
+                "SELECT decision_id FROM owner_requests WHERE action_key = %s AND status = %s"
+                " ORDER BY id LIMIT 1",
+                (req["action_key"], WAITING),
+            )
+            if open_row := await cur.fetchone():
+                return {"status": "merged", "decision_id": open_row["decision_id"]}
+        # a request run through the command is not for Hermes to collect: it is confirmed now
         cur = await conn.execute(
-            "INSERT INTO owner_requests (action_key, hard_stop, status, request)"
-            " VALUES (%s, %s, %s, %s) RETURNING id",
-            (req["action_key"], req.get("hard_stop", ""), WAITING, json.dumps(req)),
+            "INSERT INTO owner_requests (action_key, hard_stop, status, request, confirmed_at)"
+            " VALUES (%s, %s, %s, %s, CASE WHEN %s THEN NULL ELSE now() END) RETURNING id",
+            (req["action_key"], req.get("hard_stop", ""), WAITING, json.dumps(req), queued),
         )
         row_id = (await cur.fetchone())["id"]
+    if queued:
+        return {"status": "queued"}
     try:
         out = await asyncio.to_thread(run, _intake(settings, "submit"), json.dumps(req))
         response = json.loads(out)
@@ -87,6 +99,14 @@ async def ask(
                 "DELETE FROM owner_requests WHERE id = %s AND status = 'pending'", (row_id,)
             )
         raise
+    return await record(db, row_id, response, now)
+
+
+async def record(
+    db: Database, row_id: int, response: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Store the intake's response on its request and confirm the row. A second call for the
+    same row changes nothing."""
     status = WAITING
     if response["status"] == "sent_back":
         status = "sent_back"
@@ -107,6 +127,10 @@ async def ask(
                 now,
                 row_id,
             ),
+        )
+        await conn.execute(
+            "UPDATE owner_requests SET confirmed_at = %s WHERE id = %s AND confirmed_at IS NULL",
+            (now, row_id),
         )
     return {
         **response,
@@ -153,6 +177,15 @@ async def withdraw(
     question Walls asked can be withdrawn."""
     if not await verify(db, action_key):
         raise OwnerError(f"no pending Walls request for {action_key}")
+    if settings.owner_intake == "queue":
+        async with db.connect() as conn:
+            await conn.execute(
+                """UPDATE owner_requests SET status = 'withdrawn', answer = 'withdrawn',
+                          resolved_at = %s, confirmed_at = NULL
+                   WHERE action_key = %s AND status = %s""",
+                (now, action_key, WAITING),
+            )
+        return {"status": "queued"}
     out = await asyncio.to_thread(run, _intake(settings, "withdraw", action_key), None)
     response = json.loads(out)
     if response["status"] in ("withdrawn", "none"):
@@ -168,5 +201,16 @@ async def requests(db: Database, status: str | None = None) -> list[dict[str, An
                FROM owner_requests WHERE %(status)s::text IS NULL OR status = %(status)s
                ORDER BY id DESC LIMIT 50""",
             {"status": status},
+        )
+        return await cur.fetchall()
+
+
+async def outbox(db: Database) -> list[dict[str, Any]]:
+    """What Hermes has not confirmed, oldest first: requests to submit and withdrawals to make."""
+    async with db.connect() as conn:
+        cur = await conn.execute(
+            """SELECT id, CASE WHEN status = 'withdrawn' THEN 'withdraw' ELSE 'request' END AS kind,
+                      action_key, request
+               FROM owner_requests WHERE confirmed_at IS NULL ORDER BY id"""
         )
         return await cur.fetchall()
