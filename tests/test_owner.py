@@ -394,3 +394,14 @@ async def test_a_late_submission_response_does_not_confirm_a_withdrawal(db, queu
 
     [out] = await owner.outbox(db)
     assert out["kind"] == "withdraw"
+
+
+async def test_credential_action_keys_are_kept_as_given(db, queue):
+    keys = [
+        "credential:madelinecameron/doctor#1/vm-read",
+        "credential:madelinecameron/doctor#2/vm-read",
+    ]
+    for key in keys:
+        assert (await owner.ask(db, queue, request(action_key=key), NOW))["status"] == "queued"
+
+    assert sorted(row["action_key"] for row in await owner.requests(db)) == keys
