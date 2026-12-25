@@ -68,7 +68,7 @@ async def ask(
     queued = settings.owner_intake == "queue"
     if not queued and not settings.owner_hook_script:
         raise OwnerError("set [owner] hook_script: without it an answer cannot reach this request")
-    req = {k: _scrubbed(v) for k, v in request.items()}
+    req = {k: v if k == "action_key" else _scrubbed(v) for k, v in request.items()}
     req = {**req, "source": SOURCE, **_hooks(settings, req["action_key"])}
     async with db.connect() as conn:
         if queued:
