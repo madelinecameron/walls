@@ -332,17 +332,16 @@ def http_app(server: MCPServer, settings: Settings, check: tokens.Check | None =
 
 
 async def tick_loop(db: Database, ai: AI, settings: Settings, http: httpx.AsyncClient) -> None:
-    """Places reports queued while embeddings were down, and sends the weekly digest when due."""
+    """Places reports queued while embeddings were down, and runs the weekly digest when due."""
     while True:
         try:
             now = settings.now()
             placed = await store.sweep(db, ai, settings, now)
             if placed:
                 logger.info("placed %d queued reports", placed)
-            if settings.digest_enabled:
-                week = await digest.run_if_due(db, ai, settings, http, now)
-                if week:
-                    logger.info("sent digest for %s", week)
+            week = await digest.run_if_due(db, ai, settings, http, now)
+            if week:
+                logger.info("ran the weekly digest for %s", week)
         except Exception:
             logger.exception("background tick failed")
         await asyncio.sleep(TICK_SECONDS)

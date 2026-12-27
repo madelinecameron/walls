@@ -153,13 +153,18 @@ def payload(settings: Settings, body: dict[str, Any]) -> dict[str, Any]:
     return message
 
 
-async def send(settings: Settings, body: dict[str, Any], http: httpx.AsyncClient) -> str | None:
+async def send(
+    settings: Settings, body: dict[str, Any], http: httpx.AsyncClient, week: str
+) -> str | None:
     """POST the digest to the webhook. Returns the receiver's message_id when it gives one."""
     token = settings.digest_webhook_token
+    headers = {"Idempotency-Key": f"walls-digest-{week}"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     response = await http.post(
         settings.digest_webhook_url,
         json=payload(settings, body),
-        headers={"Authorization": f"Bearer {token}"} if token else {},
+        headers=headers,
         timeout=20,
     )
     response.raise_for_status()
@@ -173,8 +178,9 @@ async def send(settings: Settings, body: dict[str, Any], http: httpx.AsyncClient
 async def run_if_due(
     db: Database, ai: AI, settings: Settings, http: httpx.AsyncClient, now: datetime
 ) -> str | None:
-    """Send this week's digest unless it went out already. Returns the ISO week when it sends.
-    A failure leaves no row, so the next tick tries again."""
+    """Refresh the remedies once a week, and send the digest if a webhook is set. Returns the ISO
+    week when it runs. The week's row is held while sending, so no other server sends it too. A
+    failure leaves no row, so the next tick tries again with the same idempotency key."""
     if not is_due(now):
         return None
     week = week_key(now)
@@ -188,11 +194,17 @@ async def run_if_due(
         if await cur.fetchone() is None:
             return None
     await refresh_remedies(db, ai, settings, now)
-    body = compose(await collect(db, settings, now))
-    message_id = await send(settings, body, http)
+    body = compose(await collect(db, settings, now)) if settings.digest_enabled else None
     async with db.connect() as conn:
-        await conn.execute(
-            "INSERT INTO digests (week, sent_at, mail_id) VALUES (%s, %s, %s)",
-            (week, now, message_id),
+        cur = await conn.execute(
+            "INSERT INTO digests (week, sent_at) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (week, now),
         )
+        if cur.rowcount == 0:
+            return None
+        if body:
+            message_id = await send(settings, body, http, week)
+            await conn.execute(
+                "UPDATE digests SET mail_id = %s WHERE week = %s", (message_id, week)
+            )
     return week

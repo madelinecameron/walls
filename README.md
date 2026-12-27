@@ -257,7 +257,8 @@ JSON POST every Monday from 07:00 in `timezone`:
 `to` appears only when set; `handled`, `heads_up` and `mistakes` (the week's top five agent
 mistakes) only when they have lines. With
 `webhook_token` set, the request carries `Authorization: Bearer <webhook_token>`. Any 2xx
-response counts as sent, and a failed send is retried, so each week goes out once.
+response counts as sent, and a failed send is retried. If the server stops right after a send, it
+sends that week again with the same `Idempotency-Key` header, so drop a key you have already seen.
 `walls digest-preview` prints this week's digest without sending it.
 
 ## Develop

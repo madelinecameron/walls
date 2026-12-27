@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import replace
 from datetime import timedelta
@@ -99,6 +100,46 @@ async def test_a_failed_send_is_tried_again(db, ai, settings, webhook, http):
 
     webhook.down = False
     assert await digest.run_if_due(db, ai, settings, http, NOW)
+    assert len(webhook.sent) == 1
+
+
+async def test_a_retry_keeps_the_idempotency_key(db, ai, settings, webhook, http, monkeypatch):
+    await seed(db, ai, settings, 1)
+    send = digest.send
+
+    async def crash_after_sending(*args):
+        await send(*args)
+        raise RuntimeError("crashed after the receiver accepted it")
+
+    monkeypatch.setattr(digest, "send", crash_after_sending)
+    with pytest.raises(RuntimeError):
+        await digest.run_if_due(db, ai, settings, http, NOW)
+    monkeypatch.setattr(digest, "send", send)
+    await digest.run_if_due(db, ai, settings, http, NOW)
+    await digest.run_if_due(db, ai, settings, http, NOW + timedelta(days=7))
+
+    keys = [request.headers["idempotency-key"] for request in webhook.requests]
+    assert keys[0] == keys[1] == f"walls-digest-{digest.week_key(NOW)}"
+    assert keys[2] != keys[1]
+
+
+async def test_two_servers_send_one_digest(db, ai, settings, webhook, http):
+    await seed(db, ai, settings, 1)
+
+    ran = await asyncio.gather(*(digest.run_if_due(db, ai, settings, http, NOW) for _ in range(2)))
+
+    assert sorted(week is not None for week in ran) == [False, True]
+    assert len(webhook.sent) == 1
+
+
+async def test_suggestions_are_written_without_a_webhook(db, ai, settings, litellm, webhook, http):
+    await seed(db, ai, settings, 3)
+    bare = replace(settings, digest_webhook_url="", digest_webhook_token="", digest_to="")
+
+    assert await digest.run_if_due(db, ai, bare, http, NOW) == digest.week_key(NOW)
+    assert await digest.run_if_due(db, ai, bare, http, NOW) is None
+    assert len(litellm.remedy_calls) == 1
+    assert webhook.sent == []
 
 
 async def test_only_recurring_walls_get_a_model_suggestion(db, ai, settings, litellm):

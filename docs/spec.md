@@ -83,8 +83,9 @@ its SHA-256 hash. `walls rotate-token` replaces it.
 
 ### Weekly digest (`src/walls/digest.py`)
 
-Off unless `webhook_url` is set. Then the server POSTs the week's top walls as JSON every Monday
-from 07:00 in `timezone`, once per week. `walls digest-preview` prints it without sending.
+Every Monday from 07:00 in `timezone`, the server writes suggested fixes for recurring walls. With
+`webhook_url` set it also POSTs the week's top walls as JSON. A retry carries the same
+`Idempotency-Key`. `walls digest-preview` prints the digest without sending it.
 
 ### CLI (`src/walls/cli.py`)
 
@@ -96,10 +97,12 @@ environment variables winning (`src/walls/config.py`). The README lists every se
 ### Data
 
 Schema lives in `src/walls/migrations/*.sql` and is applied by `walls migrate` and on
-`walls serve`.
+`walls serve`. New migrations start at 0007, because some databases already have a 0004 and a 0006.
 
 ## What it is not
 
+- Not tied to one company's setup. Other people run it, so no feature may need one company's own
+  services.
 - Not a ticketing or task system. It counts and ranks walls; it does not assign or track work.
 - Not a replacement for telling the human. Agents report a wall and still ask in chat.
 - Not a place for secrets. Reports are scrubbed, and agents are told never to include secret
